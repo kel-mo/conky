@@ -1,0 +1,2 @@
+# manpage is generated from a jinja2 template that is passed through to pandoc
+conky-all: groff-message
