@@ -2,6 +2,7 @@ Description: Wayland: don't wait forever for a buffer when quitting
  conky waited for the compositor to release its buffers before freeing
  them. KWin holds on to them, so conky never quit.
 Origin: upstream, https://github.com/brndnmtthws/conky/commit/1affe0297167964e86d383a0686a0c8f6a84d411
+Bug: https://github.com/brndnmtthws/conky/issues/2411
 Applied-Upstream: 1.25.0
 Last-Update: 2026-12-28
 ---
