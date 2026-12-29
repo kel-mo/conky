@@ -1,9 +1,9 @@
 #
 # Conky, a system monitor, based on torsmo
 #
-# Please see COPYING for details
+# Please see LICENSE.md and LICENSE.BSD for details
 #
-# Copyright (c) 2005-2024 Brenden Matthews, et. al. (see AUTHORS) All rights
+# Copyright (c) 2005-2027 Brenden Matthews, et. al. (see AUTHORS) All rights
 # reserved.
 #
 # This program is free software: you can redistribute it and/or modify it under
@@ -52,10 +52,20 @@ endif(NOT CMAKE_BUILD_TYPE)
 
 # -std options for all build types
 set(CMAKE_C_STANDARD 99)
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_COMPILE_WARNING_AS_ERROR ${MAINTAINER_MODE})
+
+# In maintainer builds, reject compiler-specific language extensions. Setting
+# CMAKE_CXX_EXTENSIONS=OFF above only selects the ISO -std=c++NN dialect over
+# gnu++NN; -Wpedantic additionally diagnoses any use of extensions in the
+# sources. Combined with CMAKE_COMPILE_WARNING_AS_ERROR this makes extension
+# usage a hard error (generated toluapp code is exempted in ToLua.cmake via
+# -Wno-error=pedantic).
+if(MAINTAINER_MODE)
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wpedantic>)
+endif()
 
 if(NOT OS_OPENBSD)
   # Always use libc++ when compiling w/ clang
@@ -79,7 +89,6 @@ if(REPRODUCIBLE_BUILD)
 else()
   set(USE_CCACHE_DEFAULT ON)
 endif()
-mark_as_advanced(USE_CCACHE_DEFAULT)
 # Instead of rebuilding objects from scratch, the compiler will reuse cached
 # parts of compilation in order to speed up compilation.
 option(USE_CCACHE "Sccache/ccache will be used (if installed) to speed up compilation" ${USE_CCACHE_DEFAULT})
@@ -105,12 +114,24 @@ option(BUILD_COLOUR_NAME_MAP "Include mappings of colour name -> RGB (e.g. red -
 set(SYSTEM_CONFIG_FILE "/etc/conky/conky.conf"
   CACHE STRING "Default system-wide Conky configuration file")
 
-# use FORCE below to make sure this changes when CMAKE_INSTALL_PREFIX is
-# modified
+# LIB_INSTALL_DIR may be unset, relative to the prefix, or absolute.
 if(NOT LIB_INSTALL_DIR)
   set(LIB_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}/lib${LIB_SUFFIX}")
-endif(NOT LIB_INSTALL_DIR)
+elseif(NOT IS_ABSOLUTE "${LIB_INSTALL_DIR}")
+  # LIB_INSTALL_DIR feeds config.h and RPATH (must be made absolute).
+  set(LIB_INSTALL_DIR "${CMAKE_INSTALL_PREFIX}/${LIB_INSTALL_DIR}")
+endif()
 
+# LIB_INSTALL_DIR_REL feeds install() (must be relative so --prefix and DESTDIR
+# relocate).
+file(RELATIVE_PATH LIB_INSTALL_DIR_REL
+  "${CMAKE_INSTALL_PREFIX}" "${LIB_INSTALL_DIR}")
+if(LIB_INSTALL_DIR_REL STREQUAL "")
+  # install() rejects an empty destination.
+  set(LIB_INSTALL_DIR_REL ".")
+endif()
+
+# FORCE so this tracks CMAKE_INSTALL_PREFIX changes across reconfigures.
 set(PACKAGE_LIBRARY_DIR "${LIB_INSTALL_DIR}/conky"
   CACHE STRING "Package library path (where Lua bindings are installed"
   FORCE)
@@ -218,8 +239,8 @@ dependent_option(BUILD_XFT "Build Xft (freetype fonts) support" true
   "BUILD_X11" false
   "Xft (freetype font) support requires X11")
 dependent_option(BUILD_IMLIB2 "Enable Imlib2 support" true
-  "BUILD_X11" false
-  "Imlib2 support requires X11")
+  "BUILD_X11 OR BUILD_WAYLAND" false
+  "Imlib2 support requires X11 or Wayland")
 dependent_option(BUILD_XSHAPE "Enable Xshape support" true
   "BUILD_X11" false
   "Xshape support requires X11")

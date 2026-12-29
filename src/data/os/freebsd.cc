@@ -6,9 +6,9 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -554,9 +554,9 @@ void get_acpi_ac_adapter(char *p_client_buffer, size_t client_buffer_size,
   }
 
   if (state) {
-    strncpy(p_client_buffer, "Running on AC Power", client_buffer_size);
+    snprintf(p_client_buffer, client_buffer_size, "Running on AC Power");
   } else {
-    strncpy(p_client_buffer, "Running on battery", client_buffer_size);
+    snprintf(p_client_buffer, client_buffer_size, "Running on battery");
   }
 }
 

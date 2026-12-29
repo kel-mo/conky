@@ -16,6 +16,19 @@ desc: |-
   listing of the available variables. Some of them may require build options to
   be enabled at compile time for them to work.
 
+  Environment variables inherited by Conky can also be referenced directly in
+  `conky.text`, for example `$XDG_SESSION_DESKTOP` or
+  `${XDG_SESSION_DESKTOP}`. There is no need to run a shell command such as
+  `${exec echo $XDG_SESSION_DESKTOP}` just to display their values.
+
+  Environment variable names are case-sensitive and are checked before Conky
+  variables, so an environment variable can take precedence over a Conky
+  variable with the same name. An empty environment value produces empty text;
+  an unset name falls through to the normal Conky variable lookup. Values are
+  inserted as plain text, without shell evaluation or recursive interpretation
+  as Conky variables. They are read when the text is parsed (normally at startup
+  or configuration reload), not on every update.
+
   Colors are parsed using `XParseColor()`. A list of named colors may be
   available in `/usr/share/X11/rgb.txt`. Colors may also be specified in
   `#rrggbb` hexadecimal format.
@@ -47,6 +60,12 @@ values:
     desc: |-
       IP address for an interface, or "No Address" if no address
       is assigned.
+
+      On Linux, use `${addr $gw_iface}` or `${addr ${gw_iface}}` to select the
+      default route's interface. The `$` is required: `${addr gw_iface}` looks
+      for an interface literally named `gw_iface`. This selects the interface
+      when the text is parsed; reload the configuration if the default
+      interface changes.
     args:
       - (interface)
   - name: addrs
@@ -540,8 +559,12 @@ values:
       between 0-100, it will use that number to draw a horizontal bar. The
       height and width parameters are optional, and default to the
       default_bar_height and default_bar_width config settings,
-      respectively.
+      respectively. Add -x before the dimensions (or command if dimensions
+      are omitted) to fill from right to left, for example
+      `${execbar -x 6,100 echo 25}`. Values must still be between 0 and 100;
+      negative values do not reverse the bar.
     args:
+      - (-x)
       - (height),(width)
       - command
   - name: execgauge
@@ -607,9 +630,10 @@ values:
       - interval
       - command
   - name: execibar
-    desc: Same as execbar, but with an interval.
+    desc: Same as execbar, but with an interval. Place -x after the interval.
     args:
       - interval
+      - (-x)
       - (height),(width)
       - command
   - name: execigauge
@@ -634,17 +658,13 @@ values:
       - (-m value)
   - name: execp
     desc: |-
-      Executes a shell command and displays the output in conky.
-      Warning: this takes a lot more resources than other variables. I'd
-      recommend coding wanted behaviour in C/C++ and posting a patch. This
-      differs from $exec in that it parses the output of the command, so you
-      can insert things like `${color red}hi!${color}` in your script and have
-      it correctly parsed by Conky. Caveats: Conky parses and evaluates the
-      output of $execp every time Conky loops, and then destroys all the
-      objects. If you try to use anything like $execi within an $execp
-      statement, it will functionally run at the same interval that the
-      $execp statement runs, as it is created and destroyed at every
-      interval.
+      Runs a shell command and displays its output. Unlike [`$exec`](#exec),
+      `$execp` parses the output as Conky syntax. For example, a script can
+      print `${color red}hi!${color}` to display colored text.
+
+      Conky parses the output on every update and then discards the parsed
+      objects. This costs more than `$exec`. Nested objects such as `$execi`
+      start fresh on each update, so their own intervals do not carry over.
     args:
       - command
   - name: execpi
@@ -679,15 +699,15 @@ values:
       Format time given in seconds. This var only works when the
       times_in_seconds configuration setting is on. Format is a string that
       should start and end with a double quote `"` character. The quote
-      characters are not part of the output, \w,\d,\h,\m,\s,\(,\) and \\ are
-      replaced by weeks,days,hours,minutes,seconds,(,) and \. If you leave out a
-      unit, it's value will be expressed in the highest unit lower than the one
-      left out. Text between ()-chars will not be visible if a replaced unit in
-      this text is 0. If seconds is a decimal number then you can see the
-      numbers behind the point by using \S followed by a number that specifies
-      the amount of digits behind the point that you want to see (maximum 9).
-      You can also place a 'x' behind \S so you have all digits behind the point
-      and no trailing zero's. (also maximum 9).
+      characters are not part of the output, `\w`, `\d`, `\h`, `\m`, `\s`,
+      `\(`, `\)` and `\\` are replaced by weeks, days, hours, minutes, seconds,
+      `(`, `)` and `\`. If you leave out a unit, it's value will be expressed
+      in the highest unit lower than the one left out. Text between ()-chars
+      will not be visible if a replaced unit in this text is 0. If seconds is a
+      decimal number then you can see the numbers behind the point by using `\S`
+      followed by a number that specifies the amount of digits behind the point
+      that you want to see (maximum 9). You can also place a 'x' behind `\S` so
+      you have all digits behind the point and no trailing zero's. (also maximum 9).
     args:
       - seconds
       - format
@@ -726,6 +746,8 @@ values:
     desc: |-
       Bar that shows how much space is used on a file system.
       height is the height in pixels. fs is any file on that file system.
+      Refresh timing is controlled by the
+      [`fs_update_interval`](./config_settings#fs_update_interval) setting.
     args:
       - (height),(width)
       - fs
@@ -733,33 +755,52 @@ values:
     desc: |-
       Bar that shows how much space is free on a file system.
       height is the height in pixels. fs is any file on that file system.
+      Refresh timing is controlled by the
+      [`fs_update_interval`](./config_settings#fs_update_interval) setting.
     args:
       - (height),(width)
       - fs
   - name: fs_free
-    desc: Free space on a file system available for users.
+    desc: |-
+      Free space on a file system available for users.
+      Refresh timing is controlled by the
+      [`fs_update_interval`](./config_settings#fs_update_interval) setting.
     args:
       - (fs)
   - name: fs_free_perc
     desc: |-
       Free percentage of space on a file system available for
       users.
+      Refresh timing is controlled by the
+      [`fs_update_interval`](./config_settings#fs_update_interval) setting.
     args:
       - (fs)
   - name: fs_size
-    desc: File system size.
+    desc: |-
+      File system size.
+      Refresh timing is controlled by the
+      [`fs_update_interval`](./config_settings#fs_update_interval) setting.
     args:
       - (fs)
   - name: fs_type
-    desc: File system type.
+    desc: |-
+      File system type.
+      Refresh timing is controlled by the
+      [`fs_update_interval`](./config_settings#fs_update_interval) setting.
     args:
       - (fs)
   - name: fs_used
-    desc: File system used space.
+    desc: |-
+      File system used space.
+      Refresh timing is controlled by the
+      [`fs_update_interval`](./config_settings#fs_update_interval) setting.
     args:
       - (fs)
   - name: fs_used_perc
-    desc: Percent of file system used space.
+    desc: |-
+      Percent of file system used space.
+      Refresh timing is controlled by the
+      [`fs_update_interval`](./config_settings#fs_update_interval) setting.
     args:
       - (fs)
   - name: gid_name
@@ -776,6 +817,10 @@ values:
     desc: |-
       Displays the default route's interface or "multiple"/"none"
       accordingly.
+
+      This is an interface name, not an IP address. On Linux,
+      `${addr $gw_iface}` displays that interface's address; `$gw_ip` displays
+      the gateway's address instead.
   - name: gw_ip
     desc: |-
       Displays the default gateway's IP or "multiple"/"none"
@@ -811,14 +856,27 @@ values:
       1. Number. e.g `1` means hwmon1.
       2. Module name. e.g. `k10temp` means the first hwmon device whose module
       name is `k10temp`.
-      3. Omitted. Then the first hwmon device (hwmon0) will be used.
+      3. Module name qualified by a block device, e.g. `drivetemp@sda`.
+      This selects the module whose `device/block/` directory contains `sda`,
+      independently of its hwmon number. Use whole-disk names, not partitions:
+      `${hwmon drivetemp@sda temp 1}` and `${hwmon drivetemp@sdb temp 1}`
+      distinguish two drives even when their hwmon numbers change on reboot.
+      Kernel names like `sda` can still change. To identify a drive across
+      kernel name changes, use the full `/dev/disk/by-id/` symlink for the
+      whole disk, for example `${hwmon drivetemp@/dev/disk/by-id/wwn-0x5000c50012345678 temp 1}`.
+      Both `module@block` and `module@/dev/disk/by-id/<id>` require an exact
+      module name and a unique match in the driver's sysfs block-device
+      association. An unavailable reading shows `N/A`; Conky retries on the
+      next update. Run `conky --list-devices` for available selectors.
+      4. Omitted. Then the first hwmon device (hwmon0) will be used.
 
-      Parameter type is either `in` or `vol` meaning voltage; `fan` meaning fan;
-      `temp` meaning temperature. Parameter n is number of the sensor. See
-      `/sys/class/hwmon/` on your local computer.  The optional arguments `factor`
-      and `offset` allow precalculation of the raw input, which is being modified
-      as follows: `input = input * factor + offset`. Note that they have to be
-      given as decimal values (i.e. contain at least one decimal place).
+      Parameter type is either `in` or `vol` meaning voltage; `power` meaning
+      power; `fan` meaning fan; `temp` meaning temperature. Parameter n is
+      number of the sensor. See `/sys/class/hwmon/` on your local computer.
+      The optional arguments `factor` and `offset` allow precalculation of the
+      raw input, which is being modified as follows:
+      `input = input * factor + offset`. Note that they have to be given as
+      decimal values (i.e. contain at least one decimal place).
     args:
       - (dev)
       - type
@@ -833,6 +891,7 @@ values:
       range. Temperature values are already converted from millidegrees. Height
       and width default to default_bar_height and default_bar_width
       respectively.
+      If a qualified sensor is unavailable, no bar is drawn.
     args:
       - (height),(width)
       - (dev)
@@ -845,12 +904,12 @@ values:
     desc: |-
       I2C sensor from sysfs (Linux 2.6). Parameter dev may be omitted if you have
       only one I2C device. Parameter type is either `in` or `vol` meaning voltage;
-      `fan` meaning fan; `temp` meaning temperature. Parameter n is number of the
-      sensor. See `/sys/bus/i2c/devices/` on your local computer. The optional
-      arguments `factor` and `offset` allow precalculation of the raw input, which
-      is being modified as follows: `input = input * factor + offset`. Note that
-      they have to be given as decimal values (i.e. contain at least one decimal
-      place).
+      `power` meaning power; `fan` meaning fan; `temp` meaning temperature.
+      Parameter n is number of the sensor. See `/sys/bus/i2c/devices/` on your
+      local computer. The optional arguments `factor` and `offset` allow
+      precalculation of the raw input, which is being modified as follows:
+      `input = input * factor + offset`. Note that they have to be given as
+      decimal values (i.e. contain at least one decimal place).
     args:
       - (dev)
       - type
@@ -877,50 +936,88 @@ values:
       If running the i8k kernel driver for Inspiron laptops, displays whether ac
       power is on, as listed in `/proc/i8k` (translated to human-readable). Beware
       that this is by default not enabled by i8k itself.
+
+      Uses the deprecated `/proc/i8k` interface. See `$i8k_cpu_temp` for the
+      latency warning and alternatives that apply to all `i8k_*` variables.
   - name: i8k_bios
     desc: |-
       If running the i8k kernel driver for Inspiron laptops,
       displays the bios version as listed in /proc/i8k.
+
+      Uses the deprecated `/proc/i8k` interface. See `$i8k_cpu_temp` for the
+      latency warning and alternatives that apply to all `i8k_*` variables.
   - name: i8k_buttons_status
     desc: |-
       If running the i8k kernel driver for Inspiron laptops,
       displays the volume buttons status as listed in /proc/i8k.
+
+      Uses the deprecated `/proc/i8k` interface. See `$i8k_cpu_temp` for the
+      latency warning and alternatives that apply to all `i8k_*` variables.
   - name: i8k_cpu_temp
     desc: |-
       If running the i8k kernel driver for Inspiron laptops,
       displays the cpu temperature in Celsius, as reported by /proc/i8k.
+
+      **Warning for all `i8k_*` variables:** these read the deprecated
+      `/proc/i8k` interface. The driver's System Management Mode (SMM) calls
+      can cause brief system stalls or audio glitches on some machines, even
+      when only a temperature reading is requested. See the
+      [kernel driver's documentation](https://docs.kernel.org/hwmon/dell-smm-hwmon.html#limitations).
+
+      Prefer `$hwmon` with a suitable non-SMM sensor, where available, for
+      latency-sensitive use. Switching to the `dell_smm` hwmon device alone
+      does not avoid SMM calls. The `i8k_*` variables remain supported for
+      compatibility.
   - name: i8k_left_fan_rpm
     desc: |-
       If running the i8k kernel driver for Inspiron laptops,
       displays the left fan's rate of rotation, in revolutions per minute as
       listed in /proc/i8k. Beware, some laptops i8k reports these fans in
       reverse order.
+
+      Uses the deprecated `/proc/i8k` interface. See `$i8k_cpu_temp` for the
+      latency warning and alternatives that apply to all `i8k_*` variables.
   - name: i8k_left_fan_status
     desc: |-
       If running the i8k kernel driver for Inspiron laptops,
       displays the left fan status as listed in /proc/i8k (translated to
       human-readable). Beware, some laptops i8k reports these fans in
       reverse order.
+
+      Uses the deprecated `/proc/i8k` interface. See `$i8k_cpu_temp` for the
+      latency warning and alternatives that apply to all `i8k_*` variables.
   - name: i8k_right_fan_rpm
     desc: |-
       If running the i8k kernel driver for Inspiron laptops,
       displays the right fan's rate of rotation, in revolutions per minute
       as listed in /proc/i8k. Beware, some laptops i8k reports these fans in
       reverse order.
+
+      Uses the deprecated `/proc/i8k` interface. See `$i8k_cpu_temp` for the
+      latency warning and alternatives that apply to all `i8k_*` variables.
   - name: i8k_right_fan_status
     desc: |-
       If running the i8k kernel driver for Inspiron laptops,
       displays the right fan status as listed in /proc/i8k (translated to
       human-readable). Beware, some laptops i8k reports these fans in
       reverse order.
+
+      Uses the deprecated `/proc/i8k` interface. See `$i8k_cpu_temp` for the
+      latency warning and alternatives that apply to all `i8k_*` variables.
   - name: i8k_serial
     desc: |-
       If running the i8k kernel driver for Inspiron laptops,
       displays your laptop serial number as listed in /proc/i8k.
+
+      Uses the deprecated `/proc/i8k` interface. See `$i8k_cpu_temp` for the
+      latency warning and alternatives that apply to all `i8k_*` variables.
   - name: i8k_version
     desc: |-
       If running the i8k kernel driver for Inspiron laptops,
       displays the version formatting of /proc/i8k.
+
+      Uses the deprecated `/proc/i8k` interface. See `$i8k_cpu_temp` for the
+      latency warning and alternatives that apply to all `i8k_*` variables.
   - name: ibm_brightness
     desc: |-
       If running the IBM ACPI, displays the brigtness of the
@@ -1079,8 +1176,11 @@ values:
       - (number)
   - name: image
     desc: |-
-      Renders an image from the path specified using Imlib2. Takes
-      4 optional arguments: a position, a size, a no-cache switch, and a
+      Renders an image from the specified path using Imlib2. If a relative
+      path is missing from the working directory, Conky tries it relative to
+      the config file's directory. Absolute paths do not use this fallback.
+
+      Takes 4 optional arguments: a position, a size, a no-cache switch, and a
       cache flush interval. Changing the x,y position will move the position
       of the image, and changing the WxH will scale the image. If you
       specify the no-cache flag (-n), the image will not be cached.
@@ -1204,11 +1304,9 @@ values:
       - text
   - name: lua
     desc: |-
-      Executes a Lua function with given parameters, then prints
-      the returned string. See also 'lua_load' on how to load scripts. Conky
-      puts 'conky_' in front of function_name to prevent accidental calls to
-      the wrong function unless you place 'conky_' in front of it
-      yourself.
+      Calls a Lua function with the given parameters and displays the returned
+      string. Load the script with [`lua_load`](https://conky.cc/config_settings#lua_load).
+      Conky adds the `conky_` prefix to `function_name` if it is missing.
     args:
       - function_name
       - (function parameters)
@@ -1236,17 +1334,15 @@ values:
       - (function parameters)
   - name: lua_graph
     desc: |-
-      Executes a Lua function with and draws a graph. Expects
-      result value to be any number, and by default will scale to show the
-      full range. See also 'lua_load' on how to load scripts. Takes the
-      switch '-t' to use a temperature gradient, which makes the gradient
-      values change depending on the amplitude of a particular graph value
-      (try it and see). Conky puts 'conky_' in front of function_name to
-      prevent accidental calls to the wrong function unless you put you
-      place 'conky_' in front of it yourself.  The flag '-x' inverts the 
-      x axis and '-y' inverts the y axis of the graph. The flag '-m' sets 
-      a nonzero minimum/lowerbound, ensuring that all values are at least 
-      the specified minimum (excluding zero).
+      Calls a Lua function with the given parameters and graphs its return
+      value. The function must return a number. Load the script with
+      [`lua_load`](https://conky.cc/config_settings#lua_load). Conky adds the
+      `conky_` prefix to `function_name` if it is missing.
+
+      When `scale` is omitted, the graph scales automatically. Use `-t` for
+      a gradient based on the value, `-x` to reverse the horizontal axis,
+      and `-y` to reverse the vertical axis. Use `-m` to set a floor for
+      nonzero values; zero values are left unchanged.
     args:
       - function_name
       - (height),(width)
@@ -1260,12 +1356,8 @@ values:
       - (-m value)
   - name: lua_parse
     desc: |-
-      Executes a Lua function with given parameters as per $lua,
-      then parses and prints the result value as per the syntax for the
-      conky.text section. See also 'lua_load' on how to load scripts. Conky
-      puts 'conky_' in front of function_name to prevent accidental calls to
-      the wrong function unless you place 'conky_' in front of it
-      yourself.
+      Calls a Lua function like [`$lua`](#lua), then evaluates the returned
+      string using `conky.text` syntax before displaying it.
     args:
       - function_name
       - (function parameters)
@@ -1291,14 +1383,25 @@ values:
       - (-sw subject width)
       - mbox
   - name: mem
-    desc: Amount of memory in use.
+    desc: |-
+      Amount of memory in use by default. Use a leading `--metric name`
+      (see `memperc`) to display a different memory amount, or `-b` as
+      shorthand for `--metric buffered`. The optional `si` unit argument
+      follows the selector, for example `${mem -b si}`.
+    args:
+      - (--metric name | -b)
+      - (si)
   - name: memactive
     desc: Amount of active memory. FreeBSD only.
   - name: memavail
     desc: Amount of available memory as recorded in /proc/meminfo. Linux 3.14+ only.
   - name: membar
-    desc: Bar that shows amount of memory in use.
+    desc: |-
+      Bar that shows the selected memory amount as a fraction of total
+      memory. Put `--metric name` (see `memperc`) or `-b` before the
+      dimensions, for example `${membar -b 8,100}`.
     args:
+      - (--metric name | -b)
       - (height),(width)
   - name: memdirty
     desc: Amount of "dirty" memory. Linux only.
@@ -1309,12 +1412,19 @@ values:
   - name: memfree
     desc: Amount of free memory.
   - name: memgauge
-    desc: Gauge that shows amount of memory in use (see cpugauge).
+    desc: |-
+      Gauge that shows the selected memory amount as a fraction of total
+      memory. Put `--metric name` (see `memperc`) or `-b` before the
+      dimensions.
     args:
+      - (--metric name | -b)
       - (height),(width)
   - name: memgraph
     desc: |-
-      Memory usage graph. Uses a logarithmic scale (to see small
+      Graph of the selected memory amount as a fraction of total memory.
+      Put `--metric name` (see `memperc`) or `-b` before other arguments,
+      for example `${memgraph --metric buffered 25,100 -l}`.
+      Uses a logarithmic scale (to see small
       numbers) when you use the -l switch. Takes the switch '-t' to use a
       temperature gradient, which makes the gradient values change depending
       on the amplitude of a particular graph value (try it and see). The flag
@@ -1322,6 +1432,7 @@ values:
       '-m' sets a nonzero minimum/lowerbound, ensuring that all values are at 
       least the specified minimum (excluding zero).
     args:
+      - (--metric name | -b)
       - (height),(width)
       - (gradient colour 1)
       - (gradient colour 2)
@@ -1338,7 +1449,25 @@ values:
   - name: memmax
     desc: Total amount of memory.
   - name: memperc
-    desc: Percentage of memory in use.
+    desc: |-
+      Percentage of total memory represented by the selected metric.
+      Without an argument it shows memory in use, as before. Use a single
+      leading `--metric name` or `-b` (short for `--metric buffered`):
+
+      * `used`: memory in use, as reported by `mem` (the default).
+      * `buffered`: memory in use including buffers and caches, as in `memwithbuffers`.
+      * `easyfree`: free and easily reclaimable memory, as in `memeasyfree`.
+      * `free`: free memory, as in `memfree`.
+      * `legacy`: used memory excluding free memory and buffer/cache, as in `legacymem` (Linux).
+      * `dirty`: dirty memory, as in `memdirty` (Linux).
+      * `available`: available memory, as in `memavail` (Linux 3.14+).
+
+      For example, `${memperc -b}` shows the fraction used including
+      buffers and caches. Unknown or unsupported metrics warn and use `used`.
+      Existing `memwithbuffers`, `memwithbuffersbar`, and
+      `memwithbuffersgraph` configurations remain supported.
+    args:
+      - (--metric name | -b)
   - name: memwired
     desc: Amount of wired memory. FreeBSD only.
   - name: memwithbuffers
@@ -1531,7 +1660,8 @@ values:
       Shows text and parses the vars in it, but doesn't update
       them. Use this for things that do not change while conky is running,
       like $machine, $conky_version,... By not updating this you can save
-      some resources.
+      some resources. Special objects (e.g. ${color}, $hr, bars or graphs)
+      are not supported inside and are ignored with a warning.
     args:
       - text
   - name: nodename
@@ -1544,13 +1674,18 @@ values:
 
       Temperatures are printed as float, all other values as integers.
 
-      **GPU_ID:** Optional parameter to choose the GPU to be used as 0,1,2,3,..
-      Default parameter is 0
+      **GPU_ID:** The GPU index (`0`, `1`, `2`, ...) defaults to `0` when
+      omitted. On Linux builds with NVML enabled, you can put a native GPU
+      UUID in the same position, for example
+      `${nvidia gputemp GPU-01234567-89ab-cdef-0123-456789abcdef}`.
+      Run `conky --list-devices` to copy a UUID. If that GPU or reading is
+      unavailable, Conky shows `N/A` rather than switching to GPU `0`.
+      Conky checks again on the next update.
 
       **Possible arguments:**
 
       | Argument           | Alias       | Description                                                     | XNVCtrl | NVML |
-      |--------------------|-------------|-----------------------------------------------------------------|---------|------|
+      |--------------------|-------------|-----------------------------------------------------------------|:-------:|:----:|
       | `gputemp`          | `temp`      | GPU temperature                                                 | ✅      | ✅   |
       | `gputempthreshold` | `threshold` | Temperature threshold where the GPU will reduce its clock speed | ✅      | ✅   |
       | `ambienttemp`      | `ambient`   | Ambient temperature outside the graphics card                   | ✅      | ❌   |
@@ -1570,7 +1705,11 @@ values:
       | `gpuutil`          |             | GPU utilization %                                               | ✅      | ✅   |
       | `membwutil`        |             | Memory bandwidth utilization %                                  | ✅      | ❌   |
       | `videoutil`        |             | Video engine utilization %                                      | ✅      | ❌   |
+      | `videodecutil`     |             | Video decoder utilization %                                     | ❌      | ✅   |
+      | `videoencutil`     |             | Video encoder utilization %                                     | ❌      | ✅   |
       | `pcieutil`         |             | PCIe bandwidth utilization %                                    | ✅      | ❌   |
+      | `pciethroughputtx` |             | Data sent from the GPU (transmit) per second                    | ❌      | ✅   |
+      | `pciethroughputrx` |             | Data received by the GPU (receive) per second                   | ❌      | ✅   |
       | `memused`          | `mem`       | Amount of used memory                                           | ✅      | ✅   |
       | `memfree`          | `memavail`  | Amount of free memory                                           | ✅      | ✅   |
       | `memmax`           | `memtotal`  | Total amount of memory                                          | ✅      | ✅   |
@@ -1594,8 +1733,8 @@ values:
       default_bar_height and default_bar_width config settings,
       respectively.
 
-      **GPU_ID:** Optional parameter to choose the GPU to be used as 0,1,2,3,..
-      Default parameter is 0
+      **GPU_ID:** See `nvidia` for the GPU index and NVML UUID syntax. If a
+      reading selected by UUID is unavailable, no bar is drawn.
 
       **Note the following arguments are** incompatible:
 
@@ -1612,6 +1751,8 @@ values:
       * `memtotal` (`memmax`)
       * `fanspeed`
       * `powerlimit`
+      * `pciethroughputtx`
+      * `pciethroughputrx`
     args:
       - (height),(width)
       - argument
@@ -1623,8 +1764,8 @@ values:
       default to the default_gauge_height and default_gauge_width config
       settings, respectively.
 
-      **GPU_ID:** Optional parameter to choose the GPU to be used as 0,1,2,3,..
-      Default parameter is 0
+      **GPU_ID:** See `nvidia` for the GPU index and NVML UUID syntax. If a
+      reading selected by UUID is unavailable, no gauge is drawn.
 
       For possible arguments see nvidia and nvidiabar.
     args:
@@ -1638,8 +1779,9 @@ values:
       parameters are optional, and default to the default_graph_height and
       default_graph_width config settings, respectively.
 
-      **GPU_ID:** NOT optional. This parameter allows to choose the GPU to be
-      used as 0,1,2,3,..
+      **GPU_ID:** Required. See `nvidia` for the GPU index and NVML UUID syntax.
+      If a reading selected by UUID is unavailable, Conky skips drawing the
+      graph and does not record a sample.
 
       For possible arguments see nvidia and nvidiabar. To learn more about the
       -t -l -x -y and gradient color options, see execgraph.
@@ -1677,6 +1819,13 @@ values:
     desc: Pulseaudio's default sink volume percentage.
   - name: pa_sink_volumebar
     desc: Pulseaudio's default sink volume bar.
+  - name: pa_source_volume
+    desc: |-
+      PulseAudio's default source volume percentage, averaged across channels.
+      This is the configured recording volume, not the microphone's signal
+      level. Muting does not change it; use `$if_pa_source_muted` to check mute
+      status. Values can exceed 100 when amplification is enabled. Requires
+      PulseAudio support at build time.
   - name: password
     desc: Generate random passwords.
     args:
@@ -1871,12 +2020,13 @@ values:
     desc: |-
       Platform sensor from sysfs (Linux 2.6). Parameter dev may be omitted if you
       have only one platform device. Platform type is either `in` or `vol` meaning
-      voltage; `fan` meaning fan; `temp` meaning temperature. Parameter n is
-      number of the sensor. See `/sys/bus/platform/devices/` on your local
-      computer. The optional arguments `factor` and `offset` allow precalculation
-      of the raw input, which is being modified as follows: `input = input *
-      factor + offset`. Note that they have to be given as decimal values (i.e.
-      contain at least one decimal place).
+      voltage; `power` meaning power; `fan` meaning fan; `temp` meaning
+      temperature. Parameter n is number of the sensor. See
+      `/sys/bus/platform/devices/` on your local computer. The optional
+      arguments `factor` and `offset` allow precalculation of the raw input,
+      which is being modified as follows: `input = input * factor + offset`.
+      Note that they have to be given as decimal values (i.e. contain at least
+      one decimal place).
     args:
       - (dev)
       - type
@@ -2096,96 +2246,13 @@ values:
       - (width)
   - name: stock
     desc: |-
-      Displays the data of a stock symbol. The following data is
-      supported:
+      Used to display the stock data by querying public Yahoo API.
+      The API is no longer provided by Yahoo, and there's no readily
+      available free alternative, so this variable was removed.
 
-      | Name        | Description                                |
-      |-------------|--------------------------------------------|
-      | 1ytp        | 1 yr Target Price                          |
-      | 200ma       | 200-day Moving Average                     |
-      | 50ma        | 50-day Moving Average                      |
-      | 52weekhigh  |                                            |
-      | 52weeklow   |                                            |
-      | 52weekrange |                                            |
-      | adv         | Average Daily Volume                       |
-      | ag          | Annualized Gain                            |
-      | ahcrt       | After Hours Change realtime                |
-      | ask         |                                            |
-      | askrt       | ask realtime                               |
-      | asksize     |                                            |
-      | bid         |                                            |
-      | bidrt       | bid realtime                               |
-      | bidsize     |                                            |
-      | bookvalue   |                                            |
-      | c200ma      | Change From 200-day Moving Average         |
-      | c50ma       | Change From 50-day Moving Average          |
-      | c52whigh    | Change from 52-week high                   |
-      | c52wlow     | Change From 52-week Low                    |
-      | change      |                                            |
-      | changert    | change realtime                            |
-      | cip         | change in percent                          |
-      | commission  |                                            |
-      | cprt        | change percent realtime                    |
-      | dayshigh    |                                            |
-      | dayslow     |                                            |
-      | dpd         | Dividend Pay Date                          |
-      | dr          | day's range                                |
-      | drrt        | day's range realtime                       |
-      | ds          | dividend/share                             |
-      | dvc         | Day's Value Change                         |
-      | dvcrt       | Day's Value Change realtime                |
-      | dy          | Dividend Yield                             |
-      | ebitda      |                                            |
-      | edv         | Ex-Dividend Date                           |
-      | ei          | error indication                           |
-      | epsecy      | EPS Estimate Current Year                  |
-      | epsenq      | EPS Estimate Next Quarter                  |
-      | epseny      | EPS Estimate Next Year                     |
-      | es          | earnings/share                             |
-      | floatshares |                                            |
-      | hg          | Holdings Gain                              |
-      | hgp         | Holdings Gain Percent                      |
-      | hgprt       | Holdings Gain Percent realtime             |
-      | hgrt        | Holdings Gain realtime                     |
-      | hl          | high limit                                 |
-      | hv          | Holdings Value                             |
-      | hvrt        | Holdings Value realtime                    |
-      | ll          | low limit                                  |
-      | ltd         | Last Trade Date                            |
-      | ltp         | last trade price                           |
-      | lts         | Last Trade Size                            |
-      | ltt         | Last Trade Time                            |
-      | mc          | Market Capitalization                      |
-      | mcrt        | Market Cap realtime                        |
-      | moreinfo    |                                            |
-      | name        |                                            |
-      | notes       |                                            |
-      | obrt        | Order Book realtime                        |
-      | open        |                                            |
-      | pb          | price/book                                 |
-      | pc          | previous close                             |
-      | pc200ma     | Percent Change From 200-day Moving Average |
-      | pc50ma      | Percent Change From 50-day Moving Average  |
-      | pc52whigh   | percent change from 52-week high           |
-      | pc52wlow    | Percent Change From 52-week Low            |
-      | pegr        | PEG Ratio                                  |
-      | pepsecy     | Price/EPS Estimate Current Year            |
-      | pepseny     | Price/EPS Estimate Next Year               |
-      | per         | P/E Ratio                                  |
-      | perrt       | P/E Ratio realtime                         |
-      | pricepaid   |                                            |
-      | ps          | price/sales                                |
-      | se          | Stock Exchange                             |
-      | sharesowned |                                            |
-      | shortratio  |                                            |
-      | symbol      |                                            |
-      | tradedate   |                                            |
-      | tradelinks  |                                            |
-      | tt          | Ticker Trend                               |
-      | volume      |                                            |
-    args:
-      - symbol
-      - data
+      You can use [`$execi`](#execi) with a script that uses your
+      private access token to some paid API.
+    removed_since: 1.24.3
   - name: swap
     desc: Amount of swap in use.
   - name: swapbar
@@ -2502,12 +2569,14 @@ values:
     desc: |-
       IPv6 addresses for an interface, followed by netmask if -n
       is specified and scope with -s. Scopes are Global(G), Host-local(H),
-      Link-local(L), Site-local(S), Compat(C) and Unspecified(/). Linux
-      only.
+      Link-local(L), Site-local(S), Compat(C) and Unspecified(/). The optional
+      "global" argument displays only global addresses; the optional
+      "link" argument displays only link-local addresses. Linux only.
     args:
       - (-n)
       - (-s)
       - (interface)
+      - (global|link)
   - name: version
     desc: Git version number. DragonFly only.
   - name: voffset

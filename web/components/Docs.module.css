@@ -1,0 +1,4 @@
+.doc-entry[data-target] {
+  border-color: var(--site-accent);
+  box-shadow: inset 3px 0 var(--site-accent);
+}

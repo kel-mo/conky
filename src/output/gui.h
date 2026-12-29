@@ -2,9 +2,9 @@
  *
  * Conky, a system monitor, based on torsmo
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -68,6 +68,8 @@ enum class alignment : uint8_t {
 constexpr uint8_t operator*(alignment index) {
   return static_cast<uint8_t>(index);
 }
+template <>
+conky::lua_traits<alignment>::Map conky::lua_traits<alignment>::map;
 
 /// @brief Returns the horizontal axis alignment component of `alignment`.
 /// @param of 2D alignment to extract axis alignment from
@@ -127,14 +129,17 @@ enum class window_type : uint8_t {
 constexpr uint8_t operator*(window_type index) {
   return static_cast<uint8_t>(index);
 }
-
-#if defined(BUILD_X11) && defined(OWN_WINDOW)
-// Only works in X11 because Wayland doesn't support
+#if defined(OWN_WINDOW) || defined(BUILD_WAYLAND)
+template <>
+conky::lua_traits<window_type>::Map conky::lua_traits<window_type>::map;
 
 /// @brief Hints are used to tell WM how it should treat a window.
 ///
-/// See: [X11 wm-spec `_NET_WM_STATE` property](
-/// https://specifications.freedesktop.org/wm-spec/1.3/ar01s05.html#idm45684324611552)
+/// On X11 these map onto the [wm-spec `_NET_WM_STATE` property](
+/// https://specifications.freedesktop.org/wm-spec/1.3/ar01s05.html#idm45684324611552).
+/// On Wayland there is no equivalent for toplevels, so they're translated into
+/// a wlr-layer-shell placement (e.g. `below`/`above` pick the layer, while
+/// `sticky`/`skip_taskbar`/`skip_pager` are intrinsic to layer surfaces).
 enum class window_hints : uint16_t {
   UNDECORATED = 0,
   BELOW,
@@ -163,12 +168,8 @@ inline bool TEST_HINT(uint16_t mask, window_hints hint) {
 
 extern conky::absolute_rect<int> workarea;
 
-extern char window_created;
-
 void destroy_window(void);
 void create_gc(void);
-
-bool out_to_gui(lua::state &l);
 
 void print_monitor(struct text_object *, char *, unsigned int);
 void print_monitor_number(struct text_object *, char *, unsigned int);
@@ -187,17 +188,9 @@ void print_mouse_speed(struct text_object *, char *, unsigned int);
 
 extern conky::simple_config_setting<alignment> text_alignment;
 
-namespace priv {
-class own_window_setting : public conky::simple_config_setting<bool> {
-  typedef conky::simple_config_setting<bool> Base;
-
- protected:
-  virtual void lua_setter(lua::state &l, bool init);
-
- public:
-  own_window_setting() : Base("own_window", false, false) {}
-};
-}  // namespace priv
+#if defined(BUILD_X11) || defined(BUILD_WAYLAND)
+extern conky::simple_config_setting<std::string> display_name;
+#endif /* BUILD_X11 || BUILD_WAYLAND */
 
 extern conky::simple_config_setting<int> head_index;
 extern priv::colour_setting default_shade_color;
@@ -209,7 +202,7 @@ extern conky::range_config_setting<int> border_width;
 
 extern conky::simple_config_setting<bool> forced_redraw;
 
-#if defined(OWN_WINDOW) && defined(BUILD_X11)
+#if defined(OWN_WINDOW) || defined(BUILD_WAYLAND)
 struct window_hints_traits {
   static const lua::Type type = lua::TSTRING;
   typedef uint16_t Type;
@@ -218,10 +211,8 @@ struct window_hints_traits {
 };
 extern conky::simple_config_setting<uint16_t, window_hints_traits>
     own_window_hints;
-#endif /* OWN_WINDOW && BUILD_X11 */
 
-#if defined(OWN_WINDOW) || defined(BUILD_WAYLAND)
-extern priv::own_window_setting own_window;
+extern conky::simple_config_setting<bool> own_window;
 /// @brief X11 window title; Wayland XDG Shell toplevel title.
 extern conky::simple_config_setting<std::string> own_window_title;
 /// @brief X11 window class; Wayland XDG Shell app_id.
@@ -235,6 +226,16 @@ extern conky::simple_config_setting<std::string> own_window_class;
 /// @see window_type
 extern conky::simple_config_setting<window_type> own_window_type;
 
+#ifdef BUILD_WAYLAND
+/// @brief Layer-shell namespace hint (Wayland only).
+///
+/// The namespace passed to the wlr-layer-shell protocol. KWin classifies
+/// the surface from this (see scopeToType() in layershellv1window.cpp);
+/// unlisted names like the default "conky" are treated as a normal window.
+/// Other compositors interpret the namespace per their own rules.
+extern conky::simple_config_setting<std::string> own_window_namespace;
+#endif /* BUILD_WAYLAND */
+
 extern priv::colour_setting background_colour;
 
 Colour get_background_colour_preference(lua::state &l);
@@ -242,6 +243,10 @@ Colour get_background_colour_preference(lua::state &l);
 inline uint8_t get_background_alpha_preference(lua::state &l) {
   return get_background_colour_preference(l).alpha;
 }
+
 #endif /* OWN_WINDOW || BUILD_WAYLAND */
+#if defined(BUILD_XFT) || defined(BUILD_WAYLAND)
+extern conky::simple_config_setting<float> text_alpha;
+#endif /* BUILD_XFT || BUILD_WAYLAND */
 
 #endif /* _CONKY_GUI_H_ */

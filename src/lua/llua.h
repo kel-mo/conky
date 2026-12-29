@@ -3,7 +3,7 @@
  * Conky, a system monitor, based on torsmo
  *
  * Copyright (c) 2009 Toni Spets
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -30,6 +30,9 @@ extern "C" {
 #include <lualib.h>
 }
 
+#include <mutex>
+#include <optional>
+
 #include <config.h>
 #include "../geometry.h"
 
@@ -45,8 +48,18 @@ void llua_inotify_query(int wd, int mask);
 #endif /* HAVE_SYS_INOTIFY_H */
 
 void llua_init();
+std::unique_lock<std::recursive_mutex> llua_lock_runtime();
 void llua_startup_hook(void);
 void llua_shutdown_hook(void);
+
+// Defined in display-http.hh; kept opaque here so this header doesn't need
+// to change if its fields do.
+namespace conky {
+struct http_response;
+}  // namespace conky
+
+// Calls lua_http_response_hook, returns nullopt if unset or unusable.
+std::optional<conky::http_response> llua_http_response_hook();
 
 #ifdef BUILD_GUI
 void llua_draw_pre_hook(void);

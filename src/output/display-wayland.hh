@@ -2,7 +2,7 @@
  *
  * Conky, a system monitor, based on torsmo
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (C) 2018-2021 François Revol et al.
  *
@@ -23,17 +23,12 @@
 #ifndef DISPLAY_WAYLAND_HH
 #define DISPLAY_WAYLAND_HH
 
-#include "config.h"
-
-#include <limits>
 #include <memory>
-#include <string>
-#include <type_traits>
+
+#include <wayland-client.h>
 
 #include "../content/colours.hh"
-#include "../lua/luamm.hh"
 #include "display-output.hh"
-#include "wl.h"
 
 namespace conky {
 
@@ -46,8 +41,6 @@ class display_output_wayland : public display_output_base {
 
   virtual ~display_output_wayland() {}
 
-  // check if available and enabled in settings
-  virtual bool detect();
   // connect to DISPLAY and other stuff
   virtual bool initialize();
   virtual bool shutdown();
@@ -85,9 +78,13 @@ class display_output_wayland : public display_output_base {
   virtual void load_fonts(bool);
 
   virtual std::weak_ptr<conky::draw_surface> drawing_surface();
+  virtual void draw_images();
 
   // Wayland-specific
 };
+
+bool wayland_prepare_reload(lua::state &config);
+void wayland_cancel_reload();
 
 }  // namespace conky
 

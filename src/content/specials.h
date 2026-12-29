@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -100,12 +100,30 @@ struct special_node {
 extern struct special_node *specials;
 extern int special_count;
 
+// Isolate registrations while evaluating text whose special markers will be
+// discarded. Preserve both the current frame and slots retained across frames.
+class temporary_specials {
+ public:
+  temporary_specials();
+  ~temporary_specials();
+  temporary_specials(const temporary_specials &) = delete;
+  temporary_specials &operator=(const temporary_specials &) = delete;
+
+ private:
+  special_node *saved_specials;
+  int saved_count;
+  double saved_maxspeedval;
+  Colour saved_color;
+  bool saved_temporary;
+};
+
 /* forward declare to avoid mutual inclusion between specials.h and
  * text_object.h */
 struct text_object;
 
 /* scanning special arguments */
-const char *scan_bar(struct text_object *, const char *, double);
+const char *scan_bar(struct text_object *, const char *, double,
+                     bool reverse = false);
 const char *scan_gauge(struct text_object *, const char *, double);
 std::pair<char *, size_t> scan_command(const char *);
 #ifdef BUILD_GUI

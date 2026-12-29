@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -26,24 +26,24 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *
  */
-#include "../conky.h"
-#ifdef BUILD_GUI
-#include "../lua/fonts.h"
-#include "../output/gui.h"
-#endif /* BUILD_GUI */
-#include <cmath>
-#include "../logging.h"
-#include "../output/nc.h"
 #include "specials.h"
+
+#include <cmath>
 #ifdef HAVE_SYS_PARAM_H
 #include <sys/param.h>
 #endif /* HAVE_SYS_PARAM_H */
 #include <algorithm>
 #include <functional>
 #include <sstream>
+
+#ifdef BUILD_GUI
+#include "../lua/fonts.h"
+#endif /* BUILD_GUI */
 #include "../common.h"
 #include "../conky.h"
+#include "../logging.h"
 #include "../output/display-output.hh"
+#include "../output/output-setting.hh"
 #include "colours.hh"
 
 struct special_node *specials = nullptr;
@@ -52,6 +52,8 @@ int special_count;
 double maxspeedval = 1e-47; /* The maximum value among the speed graphs */
 
 namespace {
+bool specials_are_temporary = false;
+
 conky::range_config_setting<int> default_bar_width(
     "default_bar_width", 0, std::numeric_limits<int>::max(), 0, false);
 conky::range_config_setting<int> default_bar_height(
@@ -77,6 +79,7 @@ conky::simple_config_setting<std::string> console_graph_ticks(
 /* special data types flags */
 #define SF_SCALED (1 << 0)
 #define SF_SHOWLOG (1 << 1)
+#define SF_REVERSE (1 << 2)
 
 /* special flag for inverting axis */
 #define SF_INVERTX (1 << 0)
@@ -159,11 +162,13 @@ const char *scan_gauge(struct text_object *obj, const char *args,
 }
 #endif
 
-const char *scan_bar(struct text_object *obj, const char *args, double scale) {
+const char *scan_bar(struct text_object *obj, const char *args, double scale,
+                     bool reverse) {
   struct bar *b;
 
   b = static_cast<struct bar *>(malloc(sizeof(struct bar)));
   memset(b, 0, sizeof(struct bar));
+  if (reverse) { b->flags |= SF_REVERSE; }
 
   /* zero width means all space that is available */
   b->width = default_bar_width.get(*state);
@@ -344,7 +349,7 @@ bool scan_graph(struct text_object *obj, const char *argstr, double defscale,
   /* interpret the beginning(!) of the argument string as:
    * '[height],[width] [color1] [color2] [scale]'
    * This means parameters like -t and -l may not be in the beginning */
-  if (sscanf(argstr, "%d,%d %s %s %lf", &g->height, &g->width,
+  if (sscanf(argstr, "%d,%d %1023s %1023s %lf", &g->height, &g->width,
              first_colour_name, last_colour_name, &g->scale) == 5) {
     apply_graph_colours(g, first_colour_name, last_colour_name);
     goto done;
@@ -358,8 +363,8 @@ bool scan_graph(struct text_object *obj, const char *argstr, double defscale,
   /* [height],[width] [color1] [color2]
    * This could match as [height],[width] [scale] [-l | -t],
    * therfore we ensure last_colour_name is not TEMPGRAD or LOGGRAPH */
-  if (sscanf(argstr, "%d,%d %s %s", &g->height, &g->width, first_colour_name,
-             last_colour_name) == 4 &&
+  if (sscanf(argstr, "%d,%d %1023s %1023s", &g->height, &g->width,
+             first_colour_name, last_colour_name) == 4 &&
       strchr(last_colour_name, '-') == NULL) {
     apply_graph_colours(g, first_colour_name, last_colour_name);
     goto done;
@@ -383,12 +388,12 @@ bool scan_graph(struct text_object *obj, const char *argstr, double defscale,
   g->width = default_graph_width.get(*state);
 
   /* [height], */
-  char comma;
-  if (sscanf(argstr, "%d%[,]", &g->height, &comma) == 2) { goto done; }
+  char comma[2];  // %[ also writes a terminating null byte
+  if (sscanf(argstr, "%d%1[,]", &g->height, comma) == 2) { goto done; }
   g->height = default_graph_height.get(*state);
 
   /* [color1] [color2] [scale] */
-  if (sscanf(argstr, "%s %s %lf", first_colour_name, last_colour_name,
+  if (sscanf(argstr, "%1023s %1023s %lf", first_colour_name, last_colour_name,
              &g->scale) == 3) {
     apply_graph_colours(g, first_colour_name, last_colour_name);
     goto done;
@@ -400,7 +405,8 @@ bool scan_graph(struct text_object *obj, const char *argstr, double defscale,
   /* [color1] [color2]
    * This could match as [scale] [-l | -t],
    * therfore we ensure last_colour_name is not TEMPGRAD or LOGGRAPH */
-  if (sscanf(argstr, "%s %s", first_colour_name, last_colour_name) == 2 &&
+  if (sscanf(argstr, "%1023s %1023s", first_colour_name, last_colour_name) ==
+          2 &&
       strchr(last_colour_name, '-') == NULL) {
     apply_graph_colours(g, first_colour_name, last_colour_name);
     goto done;
@@ -430,6 +436,30 @@ done:
  * Printing various special text objects
  */
 
+temporary_specials::temporary_specials()
+    : saved_specials(specials),
+      saved_count(special_count),
+      saved_maxspeedval(maxspeedval),
+      saved_color(get_current_text_color()),
+      saved_temporary(specials_are_temporary) {
+  specials = nullptr;
+  special_count = 0;
+  specials_are_temporary = true;
+}
+
+temporary_specials::~temporary_specials() {
+  while (specials != nullptr) {
+    auto *next = specials->next;
+    delete specials;
+    specials = next;
+  }
+  specials = saved_specials;
+  special_count = saved_count;
+  maxspeedval = saved_maxspeedval;
+  set_current_text_color(saved_color);
+  specials_are_temporary = saved_temporary;
+}
+
 struct special_node *new_special_t_node() { return new special_node{}; }
 
 /**
@@ -457,13 +487,32 @@ struct special_node *new_special(char *buf, text_node_t t) {
   return current;
 }
 
+// new_special() writes two bytes: the marker and the null byte.
+static bool has_marker_space(unsigned int max_size) { return max_size >= 2; }
+
+#ifdef BUILD_GUI
+static void reserve_unavailable_special(char *buf, bool has_shell_history) {
+  auto *output = display_output();
+  const bool graphical = output != nullptr && output->graphical();
+  if (!graphical && !has_shell_history) { return; }
+
+  // The renderer walks marker slots in order, and graphs retain history in
+  // those slots between updates. Keep the slot without drawing or sampling.
+  // Shell graphs also use slots, but their markers are not rendered.
+  char discarded_marker[2];
+  new_special(graphical && !out_to_stdout.get(*state) ? buf : discarded_marker,
+              text_node_t::NONSPECIAL);
+}
+#endif /* BUILD_GUI */
+
 void new_gauge_in_shell(struct text_object *obj, char *p,
                         unsigned int p_max_size, double usage) {
   static const char *gaugevals[] = {"_. ", "\\. ", " | ", " ./", " ._"};
   auto *g = static_cast<struct gauge *>(obj->special_data);
 
-  snprintf(p, p_max_size, "%s",
-           gaugevals[round_to_positive_int(usage * 4 / g->scale)]);
+  snprintf(
+      p, p_max_size, "%s",
+      gaugevals[std::min(round_to_positive_int(usage * 4 / g->scale), 4U)]);
 }
 
 #ifdef BUILD_GUI
@@ -488,7 +537,14 @@ void new_gauge(struct text_object *obj, char *p, unsigned int p_max_size,
                double usage) {
   auto *g = static_cast<struct gauge *>(obj->special_data);
 
-  if ((p_max_size == 0) || (g == nullptr)) { return; }
+  if (!has_marker_space(p_max_size) || (g == nullptr)) { return; }
+
+  if (!std::isfinite(usage)) {
+#ifdef BUILD_GUI
+    reserve_unavailable_special(p, false);
+#endif /* BUILD_GUI */
+    return;
+  }
 
   if ((g->flags & SF_SCALED) != 0) {
     g->scale = std::max(g->scale, usage);
@@ -515,9 +571,13 @@ void new_font(struct text_object *obj, char *p, unsigned int p_max_size) {
 
   if (display_output() == nullptr || !display_output()->graphical()) { return; }
 
-  if (p_max_size == 0) { return; }
+  if (!has_marker_space(p_max_size)) { return; }
 
   s = new_special(p, text_node_t::FONT);
+
+  // The marker is still needed so no_update can strip it and warn, but a
+  // discarded font must not allocate a new backend font on every evaluation.
+  if (specials_are_temporary) { return; }
 
   if (obj->data.s != nullptr) {
     if (s->font_added >= static_cast<int>(fonts.size()) ||
@@ -587,16 +647,23 @@ void new_graph_in_shell(struct special_node *s, char *buf, int buf_max_size) {
   std::vector<std::string> tickitems;
   while (std::getline(ss, tickitem, ',')) { tickitems.push_back(tickitem); }
 
+  if (buf_max_size <= 0) { return; }
+  if (tickitems.empty()) {
+    *buf = '\0';
+    return;
+  }
+
   char *p = buf;
-  char *buf_max = buf + (sizeof(char) * buf_max_size);
+  char *buf_max = buf + buf_max_size - 1;  // leave room for the null byte
   double scale = (tickitems.size() - 1) / s->scale;
   for (int i = static_cast<int>(s->graph_data.size()) - 1; i >= 0; i--) {
-    const unsigned int v = round_to_positive_int(s->graph_data[i] * scale);
+    const size_t v = std::min<size_t>(
+        round_to_positive_int(s->graph_data[i] * scale), tickitems.size() - 1);
     const char *tick = tickitems[v].c_str();
     size_t itemlen = tickitems[v].size();
     for (unsigned int j = 0; j < itemlen; j++) {
-      *p++ = tick[j];
       if (p == buf_max) { goto graph_buf_end; }
+      *p++ = tick[j];
     }
   }
 graph_buf_end:
@@ -616,7 +683,12 @@ void new_graph(struct text_object *obj, char *buf, int buf_max_size,
   struct special_node *s = nullptr;
   auto *g = static_cast<struct graph *>(obj->special_data);
 
-  if ((g == nullptr) || (buf_max_size == 0)) { return; }
+  if ((g == nullptr) || !has_marker_space(buf_max_size)) { return; }
+
+  if (!std::isfinite(val)) {
+    reserve_unavailable_special(buf, true);
+    return;
+  }
 
   s = new_special(buf, text_node_t::GRAPH);
 
@@ -691,7 +763,7 @@ void new_hr(struct text_object *obj, char *p, unsigned int p_max_size) {
 
   if (display_output() == nullptr || !display_output()->graphical()) { return; }
 
-  if (p_max_size == 0) { return; }
+  if (!has_marker_space(p_max_size)) { return; }
 
   s = new_special(p, text_node_t::HORIZONTAL_LINE);
   s->width = dpi_scale(sh->width);
@@ -727,7 +799,7 @@ void new_stippled_hr(struct text_object *obj, char *p,
 
   if (display_output() == nullptr || !display_output()->graphical()) { return; }
 
-  if ((sh == nullptr) || (p_max_size == 0)) { return; }
+  if ((sh == nullptr) || !has_marker_space(p_max_size)) { return; }
 
   s = new_special(p, text_node_t::STIPPLED_HR);
 
@@ -739,26 +811,20 @@ void new_stippled_hr(struct text_object *obj, char *p,
 #endif /* BUILD_GUI */
 
 void new_fg(struct text_object *obj, char *p, unsigned int p_max_size) {
-  if (false
-#ifdef BUILD_GUI
-      || (display_output() && display_output()->graphical())
-#endif /* BUILD_GUI */
-#ifdef BUILD_NCURSES
-      || out_to_ncurses.get(*state)
-#endif /* BUILD_NCURSES */
-  ) {
+  // Text is generated in update_text(), before draw_stuff() selects an active
+  // output — so query the resolved set, not the thread-local active output.
+  if (conky::output_enabled({conky::output_t::X11, conky::output_t::WAYLAND,
+                             conky::output_t::NCURSES}) &&
+      has_marker_space(p_max_size)) {
     new_special(p, text_node_t::FG)->arg = obj->data.l;
   }
-  UNUSED(obj);
-  UNUSED(p);
-  UNUSED(p_max_size);
 }
 
 #ifdef BUILD_GUI
 void new_bg(struct text_object *obj, char *p, unsigned int p_max_size) {
   if (display_output() == nullptr || !display_output()->graphical()) { return; }
 
-  if (p_max_size == 0) { return; }
+  if (!has_marker_space(p_max_size)) { return; }
 
   new_special(p, text_node_t::BG)->arg = obj->data.l;
 }
@@ -774,9 +840,11 @@ static void new_bar_in_shell(struct text_object *obj, char *buffer,
   width = b->width;
   if (width == 0) { width = DEFAULT_BAR_WIDTH_NO_X; }
 
-  if (width > buf_max_size) { width = buf_max_size; }
+  // leave room for the null byte
+  width = std::min(width, buf_max_size - 1);
 
-  scaledusage = round_to_positive_int(usage * width / b->scale);
+  scaledusage =
+      std::min(round_to_positive_int(usage * width / b->scale), width);
 
   for (i = 0; i < scaledusage; i++) {
     buffer[i] = *(bar_fill.get(*state).c_str());
@@ -785,6 +853,7 @@ static void new_bar_in_shell(struct text_object *obj, char *buffer,
   for (; i < width; i++) { buffer[i] = *(bar_unfill.get(*state).c_str()); }
 
   buffer[i] = 0;
+  if ((b->flags & SF_REVERSE) != 0) { std::reverse(buffer, buffer + width); }
 }
 
 #ifdef BUILD_GUI
@@ -802,6 +871,7 @@ static void new_bar_in_gui(struct text_object *obj, char *buf, double usage) {
   s->width = dpi_scale(b->width);
   s->height = dpi_scale(b->height);
   s->scale = b->scale;
+  s->invertx = (b->flags & SF_REVERSE) != 0;
 }
 #endif /* BUILD_GUI */
 
@@ -810,7 +880,14 @@ void new_bar(struct text_object *obj, char *p, unsigned int p_max_size,
              double usage) {
   auto *b = static_cast<struct bar *>(obj->special_data);
 
-  if ((p_max_size == 0) || (b == nullptr)) { return; }
+  if (!has_marker_space(p_max_size) || (b == nullptr)) { return; }
+
+  if (!std::isfinite(usage)) {
+#ifdef BUILD_GUI
+    reserve_unavailable_special(p, false);
+#endif /* BUILD_GUI */
+    return;
+  }
 
   if ((b->flags & SF_SCALED) != 0) {
     b->scale = std::max(b->scale, usage);
@@ -831,39 +908,39 @@ void new_bar(struct text_object *obj, char *p, unsigned int p_max_size,
 }
 
 void new_outline(struct text_object *obj, char *p, unsigned int p_max_size) {
-  if (p_max_size == 0) { return; }
+  if (!has_marker_space(p_max_size)) { return; }
   new_special(p, text_node_t::OUTLINE)->arg = obj->data.l;
 }
 
 void new_offset(struct text_object *obj, char *p, unsigned int p_max_size) {
-  if (p_max_size == 0) { return; }
+  if (!has_marker_space(p_max_size)) { return; }
   new_special(p, text_node_t::OFFSET)->arg = dpi_scale(obj->data.l);
 }
 
 void new_voffset(struct text_object *obj, char *p, unsigned int p_max_size) {
-  if (p_max_size == 0) { return; }
+  if (!has_marker_space(p_max_size)) { return; }
   new_special(p, text_node_t::VOFFSET)->arg = dpi_scale(obj->data.l);
 }
 
 void new_save_coordinates(struct text_object *obj, char *p,
                           unsigned int p_max_size) {
-  if (p_max_size == 0) { return; }
+  if (!has_marker_space(p_max_size)) { return; }
   new_special(p, text_node_t::SAVE_COORDINATES)->arg = obj->data.l;
 }
 
 void new_alignr(struct text_object *obj, char *p, unsigned int p_max_size) {
-  if (p_max_size == 0) { return; }
+  if (!has_marker_space(p_max_size)) { return; }
   new_special(p, text_node_t::ALIGNR)->arg = dpi_scale(obj->data.l);
 }
 
 // A positive offset pushes the text further left
 void new_alignc(struct text_object *obj, char *p, unsigned int p_max_size) {
-  if (p_max_size == 0) { return; }
+  if (!has_marker_space(p_max_size)) { return; }
   new_special(p, text_node_t::ALIGNC)->arg = dpi_scale(obj->data.l);
 }
 
 void new_goto(struct text_object *obj, char *p, unsigned int p_max_size) {
-  if (p_max_size == 0) { return; }
+  if (!has_marker_space(p_max_size)) { return; }
   new_special(p, text_node_t::GOTO)->arg = dpi_scale(obj->data.l);
 }
 
@@ -889,7 +966,7 @@ void new_tab(struct text_object *obj, char *p, unsigned int p_max_size) {
   struct special_node *s = nullptr;
   auto *t = static_cast<struct tab *>(obj->special_data);
 
-  if ((t == nullptr) || (p_max_size == 0)) { return; }
+  if ((t == nullptr) || !has_marker_space(p_max_size)) { return; }
 
   s = new_special(p, text_node_t::TAB);
   s->width = dpi_scale(t->width);

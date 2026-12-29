@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -30,6 +30,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cctype>
 #include <cstring>
 #include <memory>
@@ -79,12 +80,11 @@ void init_tailhead(const char *type, const char *arg, struct text_object *obj) {
   unsigned int args;
   auto ht = std::make_unique<headtail>();
 
-  std::unique_ptr<char[]> tmp(new char[DEFAULT_TEXT_BUFFER_SIZE]);
-  memset(tmp.get(), 0, DEFAULT_TEXT_BUFFER_SIZE);
+  // the path can be as long as the whole argument
+  auto tmp = std::make_unique<char[]>(strlen(arg) + 1);
 
   ht->max_uses = DEFAULT_MAX_HEADTAIL_USES;
 
-  // XXX: Buffer overflow ?
   args = sscanf(arg, "%s %d %d", tmp.get(), &ht->wantedlines, &ht->max_uses);
   if (args < 2 || args > 3) {
     COMMAND_ARG_ERR(
@@ -125,7 +125,8 @@ static void print_tailhead(const char *type, struct text_object *obj, char *p,
   }
   // use the buffer if possible
   if (ht->buffer != nullptr) {
-    strncpy(p, ht->buffer, p_max_size);
+    // p_max_size may be smaller than when the text was cached
+    snprintf(p, p_max_size, "%s", ht->buffer);
     ht->current_use++;
   } else {  // otherwise find the needed data
     if (stat(ht->logfile.c_str(), &st) == 0) {
@@ -133,14 +134,17 @@ static void print_tailhead(const char *type, struct text_object *obj, char *p,
         fd = open_fifo(ht->logfile.c_str(), &ht->reported);
         if (fd != -1) {
           if (strcmp(type, "head") == 0) {
-            for (i = 0; linescounted < ht->wantedlines; i++) {
+            // leave room for the terminating null byte
+            const int limit = static_cast<int>(p_max_size) - 1;
+            for (i = 0; i < limit && linescounted < ht->wantedlines; i++) {
               if (read(fd, p + i, 1) <= 0) { break; }
               if (p[i] == '\n') { linescounted++; }
             }
             p[i] = 0;
           } else if (strcmp(type, "tail") == 0) {
             i = read(fd, p, p_max_size - 1);
-            tailstring(p, i, ht->wantedlines);
+            // read() fails when a writer has the fifo open but sent nothing
+            tailstring(p, std::max(i, 0), ht->wantedlines);
           } else {
             CRIT_ERR(
                 "If you are seeing this then there is a bug in the code, "

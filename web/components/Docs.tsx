@@ -1,7 +1,11 @@
 import type { Documentation } from '../utils/doc-utils'
-import Link from 'next/link'
 import { Link as LinkIcon } from 'lucide-react'
-import { useRouter } from 'next/router'
+import type { MouseEvent, MouseEventHandler } from 'react'
+import { useCallback, useEffect } from 'react'
+import Router from 'next/router'
+import styles from './Docs.module.css'
+import Link from 'next/link'
+import DocProse from './DocProse'
 
 export interface DocsProps {
   docs: Documentation
@@ -10,73 +14,170 @@ export interface DocsProps {
 }
 
 export default function Docs({ docs, braces, assign }: DocsProps) {
-  const router = useRouter()
-  return (
-    <div className="prose dark:prose-invert prose-lg w-full max-w-3xl">
-      <div className="px-2 lg:px-4" dangerouslySetInnerHTML={{ __html: docs.desc_md }} />
+  // Center short entries and keep the top of tall entries below the sticky header.
 
-      <div className="divide-y divide-gray-700/25 dark:divide-gray-300/25">
-        {docs.values.map((doc) => {
-          const target = router.asPath.endsWith(`#${doc.name}`)
+  const focusEntry = useCallback((el: Element) => {
+    const prev: HTMLElement | null = document.querySelector('[data-target]')
+    if (prev !== el) {
+      if (prev) {
+        prev.removeAttribute('data-target')
+      }
+      el.setAttribute('data-target', '')
+    }
+
+    // Always bring the entry back into view, even when search selects the
+    // current hash again after the reader has scrolled away.
+    requestAnimationFrame(() => {
+      const bounds = el.getBoundingClientRect()
+      // Element.scrollIntoView({block: "center"}) was VERY inconsistent; here goes a manual implementation:
+      const marginTop = Number(window.getComputedStyle(el).scrollMarginTop.slice(0,-2))
+      const fits = bounds.height <= (window.innerHeight - marginTop) * /* allowance: */ 0.8
+      const elPosY = window.scrollY + bounds.top
+      if (!fits) {
+        window.scrollTo(window.scrollX, elPosY - marginTop)
+      } else {
+        window.scrollTo(window.scrollX, elPosY - (window.innerHeight - bounds.height) / 2)
+      }
+    })
+  }, [])
+
+  const focusHash = useCallback(
+    (ev?: unknown) => {
+      if (ev instanceof /* SVG or HTML */ Element) {
+        const target = ev.closest('[id]')
+        if (target) {
+          focusEntry(target)
+          return
+        }
+      }
+
+      const id = decodeURIComponent(window.location.hash.slice(1))
+      const el = id && document.getElementById(id)
+      if (el) focusEntry(el)
+    },
+    [focusEntry],
+  )
+
+  useEffect(() => {
+    // Next's router.push (used by the search box) navigates via history
+    // pushState, which doesn't emit a native `hashchange`. Bridge Next's own
+    // event into focusHash so same-page jumps from search still focus the entry.
+    window.addEventListener('hashchange', focusHash)
+    Router.events.on('hashChangeComplete', focusHash)
+    requestAnimationFrame(focusHash)
+    return () => {
+      window.removeEventListener('hashchange', focusHash)
+      Router.events.off('hashChangeComplete', focusHash)
+    }
+  }, [focusHash])
+
+  // Push removed settings to the bottom; everything else keeps its YAML order.
+  const values = docs.values
+    .map((doc, i) => ({ doc, i }))
+    .sort(
+      (a, b) =>
+        Number(a.doc.status === 'removed') -
+          Number(b.doc.status === 'removed') || a.i - b.i,
+    )
+    .map(({ doc }) => doc)
+
+  return (
+    <>
+      {docs.desc_html && (
+        <DocProse html={docs.desc_html} className="mb-7 max-w-none" />
+      )}
+      <div className="grid gap-3">
+        {values.map((doc) => {
+          const handler = ((e: MouseEvent) => {
+            e.preventDefault()
+            history.pushState(null, '', `#${doc.name}`)
+            focusHash(e.target)
+          }) as MouseEventHandler<HTMLAnchorElement>
+
           return (
-            <div
-              id={doc.name}
+            <article
               key={doc.name}
-              className={
-                'pt-4 scroll-mt-16 overflow-auto ' +
-                (target
-                  ? 'bg-rose-300 dark:bg-rose-900'
-                  : 'bg-slate-200 dark:bg-slate-800 target:bg-rose-300 target:dark:bg-rose-900') +
-                ' hover:bg-opacity-25 dark:hover:bg-opacity-25 hover:ring-1 ring-black dark:ring-white ring-inset'
-              }
+              id={doc.name}
+              aria-label={doc.name}
+              className={`${styles['doc-entry']} min-w-0 scroll-mt-32 rounded-2xl border border-line bg-panel p-4 sm:p-6 md:scroll-mt-24`}
             >
-              <div className="flex">
-                <div className="px-2 lg:pl-4 py-3">
-                  <Link href={`#${doc.name}`} data-anchor-name={doc.name}>
-                    <LinkIcon size={20} strokeWidth={2} />
-                  </Link>
-                </div>
-                <div className="flex-col p-1 pr-2 lg:pr-4">
-                  <div>
-                    {braces && <code>$&#123;</code>}
-                    <code className="text-lg p-1 mx-1 bg-fuchsia-200 dark:bg-fuchsia-900 font-bold">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-2">
+                <Link
+                  href={`#${doc.name}`}
+                  onClick={handler}
+                  aria-label={`Link to ${doc.name}`}
+                  className="shrink-0 self-center rounded text-muted hover:text-accent"
+                >
+                  <LinkIcon size={17} aria-hidden="true" />
+                </Link>
+                <h2 className="flex min-w-0 flex-wrap items-baseline font-mono text-muted">
+                  {braces && (
+                    <code>$&#123;</code>
+                  )}
+                  <Link
+                    href={`#${doc.name}`}
+                    onClick={handler}
+                    data-anchor-name={doc.name}
+                    className="rounded-md bg-tint px-1.5 font-semibold text-accent wrap-anywhere hover:underline"
+                  >
+                    <code>
                       {doc.name}
                     </code>
-                    {typeof doc.args !== 'undefined' && doc.args.length > 0 && (
-                      <>
-                        {assign && <code>=</code>}
-                        <em>
-                          {doc.args.map((arg) => (
-                            <code
-                              className="text-lg p-1 mx-1 bg-slate-200 dark:bg-slate-800"
-                              key={arg}
-                            >
-                              {arg}
-                            </code>
-                          ))}
-                        </em>
-                      </>
-                    )}
-                    {braces && <code>&#125;</code>}
-                  </div>
-                  <div
-                    className="py-2"
-                    dangerouslySetInnerHTML={{ __html: doc.desc_md }}
-                  />
-                  {typeof doc.default !== 'undefined' && (
-                    <div>
-                      Default:{' '}
-                      <code className="px-1 mx-1 bg-slate-200 dark:bg-slate-800">
-                        {doc.default}
-                      </code>
-                    </div>
+                  </Link>
+                  {doc.args?.length > 0 && (
+                    <>
+                      {assign && <code className="px-1.5">=</code>}
+                      {doc.args.map((arg) => (
+                        <code
+                          className="min-w-0 px-1.5 text-sm italic wrap-anywhere"
+                          key={arg}
+                        >
+                          {arg}
+                        </code>
+                      ))}
+                    </>
                   )}
-                </div>
+                  {braces && (
+                    <code>&#125;</code>
+                  )}
+                </h2>
+                {doc.added_since && (
+                  <span className="align-middle rounded bg-line px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-muted">
+                    {doc.added_since === 'unreleased'
+                      ? 'Unreleased'
+                      : `Added in ${doc.added_since}`}
+                  </span>
+                )}
+                {doc.status === 'deprecated' && (
+                  <span
+                    className="align-middle rounded px-2 py-0.5 text-xs font-semibold uppercase tracking-wide bg-amber-200 text-amber-900 dark:bg-amber-900 dark:text-amber-200"
+                    title={`This setting is deprecated${doc.deprecated_since ? ` since ${doc.deprecated_since}` : ''} and may be removed in a future release.`}
+                  >
+                    Deprecated
+                    {doc.deprecated_since && ` since ${doc.deprecated_since}`}
+                  </span>
+                )}
+                {doc.status === 'removed' && (
+                  <span
+                    className="align-middle rounded px-2 py-0.5 text-xs font-semibold uppercase tracking-wide bg-red-200 text-red-900 dark:bg-red-900 dark:text-red-200"
+                    title={`This setting was removed${doc.removed_since ? ` in ${doc.removed_since}` : ''} and no longer has any effect.`}
+                  >
+                    Removed{doc.removed_since && ` in ${doc.removed_since}`}
+                  </span>
+                )}
               </div>
-            </div>
+              <DocProse html={doc.desc_html} className="mt-3 max-w-none">
+                {typeof doc.default !== 'undefined' && (
+                  <div className="mt-4 flex flex-wrap items-baseline gap-x-2">
+                    <span className="eyebrow text-muted">Default</span>
+                    <code>{doc.default}</code>
+                  </div>
+                )}
+              </DocProse>
+            </article>
           )
         })}
       </div>
-    </div>
+    </>
   )
 }

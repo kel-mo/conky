@@ -2,9 +2,9 @@
  *
  * Conky, a system monitor, based on torsmo
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -108,7 +108,7 @@ void parse_ical_args(struct text_object *obj, const char *arg,
   struct obj_ical *opaque;
   unsigned int num;
 
-  if (sscanf(arg, "%d %s", &num, filename) != 2) {
+  if (sscanf(arg, "%u %s", &num, filename) != 2) {
     free(filename);
     COMMAND_ARG_ERR("ical", "wrong number of arguments for $ical");
   }
@@ -151,7 +151,6 @@ void parse_ical_args(struct text_object *obj, const char *arg,
   opaque->comps = allc;
   opaque->num = num;
   obj->data.opaque = opaque;
-  free(opaque);
 }
 
 void print_ical(struct text_object *obj, char *p, unsigned int p_max_size) {
@@ -170,9 +169,11 @@ void print_ical(struct text_object *obj, char *p, unsigned int p_max_size) {
       i++;
     }
   }
-  snprintf(p, p_max_size, "%s",
-           icalproperty_get_summary(icalcomponent_get_first_property(
-               ll_current->event, ICAL_SUMMARY_PROPERTY)));
+  // the summary is optional
+  icalproperty *summary = icalcomponent_get_first_property(
+      ll_current->event, ICAL_SUMMARY_PROPERTY);
+  if (!summary) return;
+  snprintf(p, p_max_size, "%s", icalproperty_get_summary(summary));
 }
 
 void free_ical(struct text_object *obj) {

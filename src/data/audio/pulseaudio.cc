@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *     (see AUTHORS)
  * All rights reserved.
  *
@@ -40,45 +40,117 @@
 
 struct pulseaudio_default_results get_result_copy();
 
-const struct pulseaudio_default_results pulseaudio_result0 = {
-    std::string(),
-    std::string(),
-    std::string(),
-    std::string(),
-    0,
-    0,
-    0,
-    0,
-    std::string(),
-    PA_SOURCE_SUSPENDED,
-    0,
-    std::string(),
-    std::string(),
-    0};
+const struct pulseaudio_default_results pulseaudio_result0{};
 pulseaudio_c *pulseaudio = nullptr;
 
-void pa_sink_info_callback(pa_context *c, const pa_sink_info *i, int eol,
+namespace {
+class scoped_pulseaudio_lock {
+ public:
+  explicit scoped_pulseaudio_lock(pa_threaded_mainloop *loop) : loop_(loop) {
+    if (loop_) pa_threaded_mainloop_lock(loop_);
+  }
+  ~scoped_pulseaudio_lock() {
+    if (loop_) pa_threaded_mainloop_unlock(loop_);
+  }
+
+ private:
+  pa_threaded_mainloop *loop_;
+};
+}  // namespace
+
+void pulseaudio_default_results::set_default_source(const char *name) {
+  const std::string next_name = name != nullptr ? name : "";
+  if (source_name == next_name) return;
+  source_name = next_name;
+  source_state = PA_SOURCE_SUSPENDED;
+  source_mute = 0;
+  source_volume = 0;
+}
+
+void pulseaudio_default_results::update_source_info(
+    const pa_source_info &info) {
+  // A pending reply for the old default must not replace the new source's data.
+  if (info.name == nullptr || source_name != info.name) return;
+  source_state = info.state;
+  source_mute = info.mute;
+  source_volume = round_to_positive_int(
+      100.0f * (float)pa_cvolume_avg(&info.volume) / (float)PA_VOLUME_NORM);
+}
+
+void pulseaudio_default_results::set_default_sink(const char *name) {
+  const std::string next_name = name != nullptr ? name : "";
+  if (sink_name == next_name) return;
+  sink_name = next_name;
+  sink_index = PA_INVALID_INDEX;
+  sink_card = PA_INVALID_INDEX;
+  sink_volume = 0;
+  sink_mute = 0;
+  sink_description.clear();
+  sink_active_port_name.clear();
+  sink_active_port_description.clear();
+  card_name.clear();
+  card_active_profile_description.clear();
+}
+
+bool pulseaudio_default_results::update_sink_info(const pa_sink_info &info) {
+  if (info.name == nullptr || sink_name != info.name) return false;
+  const bool card_changed = sink_card != info.card;
+  if (card_changed) {
+    sink_card = info.card;
+    card_name.clear();
+    card_active_profile_description.clear();
+  }
+  sink_index = info.index;
+  sink_description = info.description ? info.description : "";
+  sink_mute = info.mute;
+  sink_active_port_name = info.active_port ? info.active_port->name : "";
+  sink_active_port_description =
+      info.active_port ? info.active_port->description : "";
+  sink_volume = round_to_positive_int(
+      100.0f * (float)pa_cvolume_avg(&info.volume) / (float)PA_VOLUME_NORM);
+  return card_changed && sink_card != PA_INVALID_INDEX;
+}
+
+void pulseaudio_default_results::update_card_info(const pa_card_info &info) {
+  if (info.index != sink_card) return;
+  card_name = info.name;
+  card_active_profile_description =
+      info.active_profile ? info.active_profile->description : "";
+}
+
+void pa_sink_info_callback(pa_context *, const pa_sink_info *i, int,
                            void *data) {
   if (i != nullptr && data) {
-    struct pulseaudio_default_results *pdr =
-        (struct pulseaudio_default_results *)data;
-    pdr->sink_description.assign(i->description);
-    pdr->sink_mute = i->mute;
-    pdr->sink_card = i->card;
-    pdr->sink_index = i->index;
-    if (i->active_port != nullptr) {
-      pdr->sink_active_port_name.assign(i->active_port->name);
-      pdr->sink_active_port_description.assign(i->active_port->description);
-    } else {
-      pdr->sink_active_port_name.erase();
-      pdr->sink_active_port_description.erase();
-    }
-    pdr->sink_volume = round_to_positive_int(
-        100.0f * (float)pa_cvolume_avg(&(i->volume)) / (float)PA_VOLUME_NORM);
-    pa_threaded_mainloop_signal(pulseaudio->mainloop, 0);
+    static_cast<pulseaudio_default_results *>(data)->update_sink_info(*i);
   }
-  (void)c;
-  ++eol;
+  pa_threaded_mainloop_signal(pulseaudio->mainloop, 0);
+}
+
+void pa_card_info_callback(pa_context *, const pa_card_info *card, int,
+                           void *data) {
+  if (card != nullptr && data) {
+    static_cast<pulseaudio_default_results *>(data)->update_card_info(*card);
+  }
+  pa_threaded_mainloop_signal(pulseaudio->mainloop, 0);
+}
+
+static void query_sink_card(pa_context *c, pulseaudio_default_results *res) {
+  auto *op = pa_context_get_card_info_by_index(c, res->sink_card,
+                                               pa_card_info_callback, res);
+  if (op) {
+    pa_operation_unref(op);
+  } else {
+    LOG_ERROR("failed to query pulseaudio card info");
+  }
+}
+
+// Startup waits for the initial card separately. Later sink changes must
+// fetch the new card even when the server sends no card event.
+void pa_sink_changed_callback(pa_context *c, const pa_sink_info *i, int,
+                              void *data) {
+  if (!i) return;
+  auto *res = static_cast<pulseaudio_default_results *>(data);
+  if (res->update_sink_info(*i)) query_sink_card(c, res);
 }
 
 void pa_source_info_callback(pa_context *c, const pa_source_info *i, int eol,
@@ -86,8 +158,7 @@ void pa_source_info_callback(pa_context *c, const pa_source_info *i, int eol,
   if (i != nullptr && data) {
     struct pulseaudio_default_results *pdr =
         (struct pulseaudio_default_results *)data;
-    pdr->source_state = i->state;
-    pdr->source_mute = i->mute;
+    pdr->update_source_info(*i);
     pa_threaded_mainloop_signal(pulseaudio->mainloop, 0);
   }
   (void)c;
@@ -99,44 +170,40 @@ void pa_server_info_callback(pa_context *c, const pa_server_info *i,
   if (i != nullptr) {
     struct pulseaudio_default_results *pdr =
         (struct pulseaudio_default_results *)userdata;
-    pdr->sink_name.assign(i->default_sink_name);
-    pdr->source_name.assign(i->default_source_name);
+    pdr->set_default_sink(i->default_sink_name);
+    pdr->set_default_source(i->default_source_name);
     pa_threaded_mainloop_signal(pulseaudio->mainloop, 0);
   }
   (void)c;
 }
 
-void pa_server_sink_info_callback(pa_context *c, const pa_server_info *i,
-                                  void *userdata) {
+void pa_server_defaults_callback(pa_context *c, const pa_server_info *i,
+                                 void *userdata) {
   if (i != nullptr) {
     struct pulseaudio_default_results *pdr =
         (struct pulseaudio_default_results *)userdata;
-    pdr->sink_name.assign(i->default_sink_name);
-    if (pdr->sink_name.empty()) return;
-    pa_operation *op;
-    if (!(op = pa_context_get_sink_info_by_name(c, pdr->sink_name.c_str(),
-                                                pa_sink_info_callback, pdr))) {
-      LOG_ERROR("failed to query pulseaudio sink info");
-      return;
+    pdr->set_default_sink(i->default_sink_name);
+    pdr->set_default_source(i->default_source_name);
+    if (!pdr->sink_name.empty()) {
+      pa_operation *op = pa_context_get_sink_info_by_name(
+          c, pdr->sink_name.c_str(), pa_sink_changed_callback, pdr);
+      if (op != nullptr) {
+        pa_operation_unref(op);
+      } else {
+        LOG_ERROR("failed to query pulseaudio sink info");
+      }
     }
-    pa_operation_unref(op);
+    if (!pdr->source_name.empty()) {
+      pa_operation *op = pa_context_get_source_info_by_name(
+          c, pdr->source_name.c_str(), pa_source_info_callback, pdr);
+      if (op != nullptr) {
+        pa_operation_unref(op);
+      } else {
+        LOG_ERROR("failed to query pulseaudio source info");
+      }
+    }
   }
   (void)c;
-}
-
-void pa_card_info_callback(pa_context *c, const pa_card_info *card, int eol,
-                           void *userdata) {
-  if (card) {
-    struct pulseaudio_default_results *pdr =
-        (struct pulseaudio_default_results *)userdata;
-    pdr->card_name.assign(card->name);
-    pdr->card_index = card->index;
-    pdr->card_active_profile_description.assign(
-        card->active_profile->description);
-    pa_threaded_mainloop_signal(pulseaudio->mainloop, 0);
-  }
-  (void)c;
-  eol++;
 }
 
 void context_state_cb(pa_context *c, void *userdata) {
@@ -178,9 +245,10 @@ void subscribe_cb(pa_context *c, pa_subscription_event_type_t t, uint32_t index,
     case PA_SUBSCRIPTION_EVENT_SINK: {
       if (res->sink_name.empty()) return;
       pa_operation *op;
-      PULSEAUDIO_OP(pa_context_get_sink_info_by_name(
-                        c, res->sink_name.c_str(), pa_sink_info_callback, res),
-                    "pa_context_get_sink_info_by_name failed");
+      PULSEAUDIO_OP(
+          pa_context_get_sink_info_by_name(c, res->sink_name.c_str(),
+                                           pa_sink_changed_callback, res),
+          "pa_context_get_sink_info_by_name failed");
     } break;
 
     case PA_SUBSCRIPTION_EVENT_SOURCE: {
@@ -193,18 +261,15 @@ void subscribe_cb(pa_context *c, pa_subscription_event_type_t t, uint32_t index,
     } break;
 
     case PA_SUBSCRIPTION_EVENT_CARD:
-      if (index == res->card_index && res->card_index != (uint32_t)-1) {
-        pa_operation *op;
-        PULSEAUDIO_OP(pa_context_get_card_info_by_index(
-                          c, index, pa_card_info_callback, res),
-                      "failed to query pulseaudio card info")
+      if (index == res->sink_card && index != PA_INVALID_INDEX) {
+        query_sink_card(c, res);
       }
       break;
 
     case PA_SUBSCRIPTION_EVENT_SERVER: {
       pa_operation *op;
       PULSEAUDIO_OP(
-          pa_context_get_server_info(c, pa_server_sink_info_callback, res),
+          pa_context_get_server_info(c, pa_server_defaults_callback, res),
           "failed to query pulseaudio server info");
     } break;
   }
@@ -264,32 +329,24 @@ void init_pulseaudio(struct text_object *obj) {
 
   // Initial parameters update
 
+  scoped_pulseaudio_lock lock(pulseaudio->mainloop);
   pa_operation *op;
   PULSEAUDIO_WAIT(pa_context_get_server_info(
       pulseaudio->context, pa_server_info_callback, &pulseaudio->result));
 
-  if (pulseaudio->result.sink_name.empty()) return;
-
-  PULSEAUDIO_WAIT(pa_context_get_sink_info_by_name(
-      pulseaudio->context, pulseaudio->result.sink_name.c_str(),
-      pa_sink_info_callback, &pulseaudio->result));
-
-  if (pulseaudio->result.sink_name.empty()) {
-    LOG_ERROR("incorrect pulseaudio sink information");
-    return;
+  if (!pulseaudio->result.sink_name.empty()) {
+    PULSEAUDIO_WAIT(pa_context_get_sink_info_by_name(
+        pulseaudio->context, pulseaudio->result.sink_name.c_str(),
+        pa_sink_info_callback, &pulseaudio->result));
   }
 
-  if (pulseaudio->result.source_name.empty()) return;
-
-  PULSEAUDIO_WAIT(pa_context_get_source_info_by_name(
-      pulseaudio->context, pulseaudio->result.source_name.c_str(),
-      pa_source_info_callback, &pulseaudio->result));
-
-  if (pulseaudio->result.source_name.empty()) {
-    LOG_ERROR("incorrect pulseaudio source information");
-    return;
+  if (!pulseaudio->result.source_name.empty()) {
+    PULSEAUDIO_WAIT(pa_context_get_source_info_by_name(
+        pulseaudio->context, pulseaudio->result.source_name.c_str(),
+        pa_source_info_callback, &pulseaudio->result));
   }
-  if (pulseaudio->result.sink_card != (uint32_t)-1)
+  if (!pulseaudio->result.sink_name.empty() &&
+      pulseaudio->result.sink_card != PA_INVALID_INDEX)
     PULSEAUDIO_WAIT(pa_context_get_card_info_by_index(
         pulseaudio->context, pulseaudio->result.sink_card,
         pa_card_info_callback, &pulseaudio->result));
@@ -338,13 +395,21 @@ void free_pulseaudio(struct text_object *obj) {
 
 struct pulseaudio_default_results get_pulseaudio(struct text_object *obj) {
   pulseaudio_c *puau_int = static_cast<pulseaudio_c *>(obj->data.opaque);
-  if (puau_int && puau_int->cstate == PULSE_CONTEXT_READY)
+  if (puau_int && puau_int->cstate == PULSE_CONTEXT_READY) {
+    scoped_pulseaudio_lock lock(puau_int->mainloop);
     return puau_int->result;
+  }
   return pulseaudio_result0;
 }
 
 uint8_t puau_vol(struct text_object *obj) {
   return get_pulseaudio(obj).sink_volume;
+}
+
+void print_puau_source_volume(struct text_object *obj, char *p,
+                              unsigned int p_max_size) {
+  // PulseAudio permits amplification above 100%; do not narrow to uint8_t.
+  percent_print(p, p_max_size, get_pulseaudio(obj).source_volume);
 }
 
 int puau_muted(struct text_object *obj) {

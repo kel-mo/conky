@@ -9,6 +9,9 @@
 #  * `desc`: a markdown-formatted description of the thing
 #  * `args`: optional list of arguments
 #  * `default`: an optional default value, if applicable
+#  * `status`: optional lifecycle marker, "deprecated" or "removed". When set,
+#    `desc` is treated as migration guidance and the entry is rendered
+#    accordingly. Omit for settings that are in active use.
 ---
 desc: |-
   This is a list of Conky's global configuration options. These belong in the
@@ -19,9 +22,8 @@ desc: |-
   and you can find the sample config file there in
   `/etc/conky/conky.conf`.
 
-  You may want to copy the default config to `~/.config/conky/conky.conf` and
-  modify it there. User configs can be found at
-  https://github.com/brndnmtthws/conky/wiki/Configs.
+  Copy the sample configuration to `~/.config/conky/conky.conf` to customize
+  it. The wiki has more [example configurations](https://github.com/brndnmtthws/conky/wiki/Configs).
 
   Optional arguments are generally denoted with parentheses, for example
   `(optional)`.
@@ -91,7 +93,8 @@ values:
     desc: |-
       Specify a default width for bars. If not specified, the
       default value is 0, which causes the bar to expand to fit the width of
-      your Conky window. If you set [out_to_console](#out_to_console) = true, the default value
+      your Conky window. With a text-only backend (e.g.
+      [`output_backend`](#output_backend) `= 'console'`) the default value
       will be 10 for the text version of the bar.
     default: 0
   - name: default_color
@@ -112,7 +115,8 @@ values:
     desc: |-
       Specify a default width for graphs. If not specified, the
       default value is 0, which causes the graph to expand to fit the width
-      of your Conky window. If you set out_to_console = true, the text
+      of your Conky window. With a text-only backend (e.g.
+      [`output_backend`](#output_backend) `= 'console'`) the text
       version of the graph will actually have no width and you will need to
       set a sensible default or set the height and width of each graph
       individually.
@@ -133,7 +137,16 @@ values:
   - name: diskio_avg_samples
     desc: The number of samples to average for disk I/O monitoring.
   - name: display
-    desc: Specify an X display to connect to.
+    desc: |-
+      Specify a display to connect to. On X11, this is an X display string
+      (e.g. ":0"). On Wayland, this can be a wl_output name (e.g. "DP-2"),
+      output description, 0-based output index, an absolute socket path, or
+      "wayland-N"/":N" with an optional ".output" selector (e.g.
+      "wayland-0.DP-2" or ":0.1"); custom relative socket names can be set via
+      WAYLAND_DISPLAY. Output placement on Wayland requires wlr-layer-shell.
+      For Wayland layer surfaces, if the selected output disappears, Conky
+      lets the compositor choose an output. When the original output
+      reappears, Conky requests it again.
   - name: double_buffer
     desc: |-
       Use the Xdbe extension? (eliminates flicker) It is highly
@@ -155,7 +168,8 @@ values:
     desc: Draw shades.
   - name: extra_newline
     desc: |-
-      Put an extra newline at the end when writing to [stdout](#out_to_console),
+      Put an extra newline at the end when writing to stdout
+      ([`output_backend`](#output_backend) `= 'console'`),
       useful for writing to awesome's wiboxes.
   - name: font
     desc: Font name in X, xfontsel can be used to get a nice font.
@@ -173,6 +187,21 @@ values:
       If enabled, values which are in bytes will be printed in
       human readable format (i.e., KiB, MiB, etc). If disabled, the number
       of bytes is printed instead.
+  - name: fs_update_interval
+    desc: |-
+      Minimum interval in seconds between shared file system statistics updates
+      for the fs_* variables. Accepts finite, nonnegative numbers, including
+      fractional seconds. Set to 0 to refresh on every Conky update.
+
+      Refreshes happen on the first Conky update at or after the interval has
+      elapsed, so they cannot run faster than [`update_interval`](#update_interval)
+      (or [`update_interval_on_battery`](#update_interval_on_battery) when active).
+      For example, an interval of 5 with an update_interval of 3 normally refreshes
+      every 6 seconds. Newly referenced paths are read immediately.
+
+      Lower values increase file system polling and may delay updates on slow
+      or network file systems. The default preserves the 13-second interval.
+    default: 13
   - name: gap_x
     desc: |-
       Gap, in pixels, between right or left border of screen, same
@@ -211,7 +240,8 @@ values:
     default: 10080
   - name: http_refresh
     desc: |-
-      When this is set the page generated with [out_to_http](#out_to_http) will
+      When this is set the page generated with the `http` backend
+      ([`output_backend`](#output_backend)) will
       automatically refresh each interval.
     default: no
   - name: if_up_strictness
@@ -247,30 +277,37 @@ values:
     desc: Boolean value, if true, text is rendered in lower case.
   - name: lua_draw_hook_post
     desc: |-
-      This function, if defined, will be called by Conky through
-      each iteration after drawing to the window. Requires a graphical
-      output (X11 or Wayland). Takes any number of optional arguments.
-      Use this hook for drawing things on top of what Conky draws.
-      Conky puts 'conky_' in front of function_name to prevent accidental
-      calls to the wrong function unless you place 'conky_' in front of
-      it yourself. Use `conky_surface()` inside the hook to obtain the
-      current drawing surface.
+      Runs after Conky draws each frame. Use it to draw on top of Conky's
+      output. Requires X11 or Wayland and accepts optional arguments.
+
+      Conky adds the `conky_` prefix to `function_name` if it is missing.
+      Call [`conky_surface()`](https://conky.cc/lua#conky_surface%28%29) inside
+      the hook to get the current drawing surface.
     args:
       - function_name
       - [function arguments]
   - name: lua_draw_hook_pre
     desc: |-
-      This function, if defined, will be called by Conky through
-      each iteration before drawing to the window. Requires a graphical
-      output (X11 or Wayland). Takes any number of optional arguments.
-      Use this hook for drawing things on top of what Conky draws.
-      Conky puts 'conky_' in front of function_name to prevent accidental
-      calls to the wrong function unless you place 'conky_' in front of
-      it yourself. Use `conky_surface()` inside the hook to obtain the
-      current drawing surface.
+      Runs before Conky draws each frame. Use it to draw behind Conky's
+      output. Requires X11 or Wayland and accepts optional arguments.
+
+      Conky adds the `conky_` prefix to `function_name` if it is missing.
+      Call [`conky_surface()`](https://conky.cc/lua#conky_surface%28%29) inside
+      the hook to get the current drawing surface.
     args:
       - function_name
       - [function arguments]
+  - name: lua_http_response_hook
+    desc: |-
+      Runs for each request when [`output_backend`](#output_backend) is
+      set to `'http'`. Return a table with a `body` string, an optional
+      `status` number (default: `200`), and an optional `headers` table
+      mapping header names to values. If the hook is unset or returns an
+      unusable value, Conky serves its default HTML page.
+
+      Conky adds the `conky_` prefix to `function_name` if it is missing.
+    args:
+      - function_name
   - name: lua_load
     desc: |-
       List of Lua script paths to load at startup in order to provide Lua
@@ -291,6 +328,9 @@ values:
       passed to this function as the first argument. Use this hook for detecting
       mouse input and acting on it. Conky requires that the function declaration
       has a 'conky_' prefix to prevent accidental calls to the wrong function.
+      Wayland layer surfaces pass pointer input through to whatever is beneath
+      them when no mouse hook is configured. Regular Wayland toplevels keep
+      their normal input behavior.
     args:
       - function_name
   - name: lua_shutdown_hook
@@ -383,37 +423,80 @@ values:
       The display that the nvidia variable will used.
     default: $DISPLAY
   - name: out_to_console
-    desc: Print text to stdout.
-  - name: out_to_http
-    desc: Let conky act as a small http-server serving its text.
-  - name: out_to_ncurses
+    deprecated_since: 1.24.3
     desc: |-
-      Print text in the console, but use ncurses so that conky can
-      print the text of a new update over the old text. (In the future this
-      will provide more useful things).
+      Replaced by [`output_backend`](#output_backend); set
+      `output_backend = 'console'` to print text to stdout.
+  - name: out_to_http
+    deprecated_since: 1.24.3
+    desc: |-
+      Replaced by [`output_backend`](#output_backend); set
+      `output_backend = 'http'` to serve text over HTTP.
+  - name: out_to_ncurses
+    deprecated_since: 1.24.3
+    desc: |-
+      Replaced by [`output_backend`](#output_backend); set
+      `output_backend = 'ncurses'` to render in the terminal with ncurses.
   - name: out_to_stderr
     desc: Print text to stderr.
   - name: out_to_wayland
+    deprecated_since: 1.24.3
     desc: |-
-      Open a Wayland window to display output.
-    default: no
+      Replaced by [`output_backend`](#output_backend); set
+      `output_backend = 'wayland'` to open a Wayland window.
   - name: out_to_x
+    deprecated_since: 1.24.3
     desc: |-
-      When set to no, there will be no output in X (useful when
-      you also use things like [out_to_console](#out_to_console)). If you set it to no, make
-      sure that it's placed before all other X-related setting (take the
-      first line of your configfile to be sure).
-    default: yes
+      Replaced by [`output_backend`](#output_backend); add or remove `'x11'`
+      from `output_backend` to control the X11 window.
+  - name: output_backend
+    desc: |-
+      Selects which display backend(s) Conky uses to present its output. Accepts
+      either a single backend name or a list of names:
+
+      ```lua
+      output_backend = 'wayland'
+      output_backend = { 'x11', 'http' }
+      ```
+
+      Valid backends are `x11`, `wayland`, `ncurses`, `http`, `console`, and
+      `file`; availability of each depends on compile-time options.
+
+      Only one *primary* backend (`x11`, `wayland`, or `ncurses`) is active at a
+      time. When several are requested, Conky keeps the one best suited to the
+      current session: `wayland` under a Wayland compositor, `x11` under X11 or
+      XWayland.
+      The non-primary backends `http`, `console` (stdout), and `file` may be
+      combined freely with a primary backend.
+
+      When unset, Conky infers a sensible backend from the session environment.
+
+      This replaces the deprecated `out_to_x`, `out_to_wayland`,
+      `out_to_ncurses`, `out_to_http`, and `out_to_console` settings, which
+      remain accepted for backwards compatibility.
+      Run `conky --doctor` with a trusted configuration to see which backends
+      Conky would try and which requested backends are missing from the build.
+      The report does not verify that a backend can initialize.
   - name: override_utf8_locale
     desc: Force UTF8. Requires [XFT](#use_xft).
   - name: overwrite_file
     desc: Overwrite the file given as argument.
   - name: own_window
     desc: Boolean, draw conky in own window instead of drawing on root window.
+  - name: own_window_argb_value
+    deprecated_since: 1.23.0
+    desc: |-
+      Replaced by [`own_window_color`](#own_window_color); encode the background
+      opacity in its alpha channel instead (e.g. `'#8000'` for ~50% opacity).
+  - name: own_window_argb_visual
+    removed_since: 1.23.0
+    desc: |-
+      ARGB is now always enabled when available. Control background opacity with
+      [`own_window_color`](#own_window_color) (e.g. `'#8000'`).
   - name: own_window_class
     desc: Manually set the WM_CLASS name.
     default: Conky
-  - name: own_window_colour
+  - name: own_window_color
     desc: |-
       Set the background colour of the window. Takes a hex value with
       optional alpha (e.g. `'#fff'`, `'#8000'`, `'#8fff'`), or a valid
@@ -421,13 +504,16 @@ values:
 
       The alpha channel controls background opacity. For example, `'#0000'`
       is fully transparent and `'#f000'` is fully opaque black.
+      An 8-digit value uses the `#AARRGGBB` form (alpha first), e.g.
+      `'#E6000000'` for ~90% opaque black. Note this differs from the CSS
+      `#RRGGBBAA` order; writing `'#000000E6'` would set alpha to 0.
       Semi-transparent backgrounds require a compositor on X11.
     default: black
     args:
       - color
   - name: own_window_hints
     desc: |-
-      If [`own_window`](#own_window) is set, on X11 you may specify comma separated window
+      If [`own_window`](#own_window) is set, you may specify comma separated window
       manager hints to affect the way Conky displays.
 
       Following hints are some of the standard WM specification ones:
@@ -446,12 +532,58 @@ values:
       Notes:
       - Use `own_window_type='desktop'` setting as another way to implement many of these hints implicitly.
       - If you use `own_window_type='override'`, window manager hints have no meaning and are ignored.
+      - Under Wayland these hints are translated to a wlr-layer-shell placement
+        (the compositor must support that protocol). A `normal` or `utility`
+        window that would otherwise be a regular toplevel is instead mounted as
+        a layer surface when any of `below`, `above` or `sticky` is set:
+        `below`/`above` pick the bottom/top layer, while `sticky` (shown across
+        all workspaces), `skip_taskbar` and `skip_pager` are intrinsic to layer
+        surfaces. `undecorated` is implicit since layer surfaces are never
+        decorated.
     args:
       - hint(,hint)*
+  - name: own_window_input_from_alpha
+    desc: |-
+      Boolean, X11 only. If set, the window's input region is rebuilt after
+      every frame from the alpha channel of what was drawn, so clicks on
+      fully transparent pixels fall through to the window underneath, while
+      text and graphics still receive clicks. The region is built from
+      4x4 pixel cells, so gaps between glyphs stay clickable.
+
+      Requires [`own_window`](#own_window), [`double_buffer`](#double_buffer),
+      an ARGB visual (a compositing window manager), a build with Xshape
+      support and server SHAPE version 1.1 or newer. If a requirement is
+      unavailable, the normal window input policy is preserved and a warning
+      is logged once.
+      Use a fully transparent [`own_window_color`](#own_window_color)
+      (e.g. `'#0000'`), otherwise the whole window counts as opaque.
+      This makes otherwise click-through undecorated windows interactive,
+      e.g. for `lua_mouse_hook` or dragging with the window manager.
+      Disabling this option restores the normal input policy. A reload that
+      newly needs an available ARGB visual recreates an existing opaque window.
+    default: false
+  - name: own_window_namespace
+    desc: |-
+      Set the wlr-layer-shell namespace of the Wayland window. Compositors
+      such as KWin classify the surface from this (lowercased); KWin
+      recognizes 'desktop', 'dock', 'notification', 'tooltip',
+      'on-screen-display', 'dialog', 'splash' and 'utility'. Other values
+      are treated as a normal window. When unset, 'conky' is used. To keep
+      conky visible during Show Desktop while staying above the wallpaper,
+      set this to 'desktop' and keep [`own_window_type`](#own_window_type)
+      at 'normal'. On KDE Plasma, 'dock' is elevated by the slide effect
+      (shouldElevate() in slide.cpp) while switching virtual desktops,
+      so 'desktop' keeps conky in the background throughout.
+    default: 'conky'
   - name: own_window_title
     desc: |-
       Allows overriding conky window name.
     default: 'conky (<hostname>)'
+  - name: own_window_transparent
+    deprecated_since: 1.23.0
+    desc: |-
+      Replaced by [`own_window_color`](#own_window_color); use a fully
+      transparent value (alpha 0, e.g. `'#0000'`) for the same effect.
   - name: own_window_type
     desc: |-
       Specifies the type of window conky is displayed as. Under X11 this
@@ -477,7 +609,13 @@ values:
         position and size, and workarea dimensions, to ensure normal windows
         have most free space available. For WMs that "cut out" entirely covered
         screens from reserved area, the edge will be chosen based on `alignment`
-        setting. Under Wayland the reserved edge is always derived from
+        setting. On X11, window managers supporting `_GNOME_WM_STRUT_AREA`
+        (such as recent Marco and Metacity) can reserve an internal monitor
+        edge without blocking adjacent monitors. The panel must fit within
+        one monitor; small gaps to the nearest edge are included. Other
+        window managers retain the EWMH strut behavior, which may reserve
+        additional space at internal edges.
+        Under Wayland the reserved edge is always derived from
         `alignment`; a fully centered (`mm`) alignment has no edge to reserve
         against, so use an edge-aligned value (e.g. `tm`, `bm`, `ml`, `mr`).
       - `utility` windows are persistent utility windows (e.g. a palette or
@@ -497,7 +635,13 @@ values:
     args:
       - (normal|desktop|dock|panel|utility|override)
   - name: pad_percents
-    desc: Pad percentages to this many decimals (0 = no padding).
+    desc: |-
+      Minimum field width for percentage values when
+      [`use_spacer`](#use_spacer) is `left` or `right`. Values are still
+      printed as whole numbers (`%u`); there are no fractional decimals.
+      When spacer alignment is enabled, width is at least 3 so that
+      `1`/`10`/`100` align. `0` means no extra width beyond that minimum
+      (or no padding at all when `use_spacer` is `none`).
   - name: pop3
     desc: |-
       Default global POP3 server. Arguments are: `host user pass
@@ -524,6 +668,11 @@ values:
     desc: Shows the maximum value in scaled graphs.
   - name: stippled_borders
     desc: Border stippling (dashing) in pixels.
+  - name: store_graph_data_explicitly
+    removed_since: 1.23.0
+    desc: |-
+      Graph data is now always stored directly in the node; this setting has no
+      effect.
   - name: temperature_unit
     desc: |-
       Desired output unit of all objects displaying a temperature.
@@ -540,6 +689,16 @@ values:
       * `\\` -> backslash
       * `\\ ` -> space
       * `\\N` -> template argument N (starting from 1)
+  - name: text_alpha
+    desc: |-
+      Alpha (opacity) of rendered text on graphical outputs (X11 with Xft, and
+      Wayland). Must be a value at or between 0 and 1.
+
+      Only controls opacity of the first font (font0).
+
+      Replaces the backend-specific `xftalpha` (X11) and `textalpha` (Wayland)
+      settings, which are still accepted as deprecated aliases.
+    default: 1.0
   - name: text_buffer_size
     desc: |-
       Size of the standard text buffer in bytes.
@@ -551,6 +710,11 @@ values:
     args:
       - integer_number
     default: 256
+  - name: textalpha
+    deprecated_since: 1.24.3
+    desc: |-
+      Replaced by [`text_alpha`](#text_alpha); it unifies the old Wayland
+      `textalpha` and X11 `xftalpha` settings.
   - name: times_in_seconds
     desc: |-
       If true, variables that output times output a number that
@@ -597,6 +761,12 @@ values:
   - name: use_xft
     desc: Use Xft (anti-aliased font and stuff).
   - name: xftalpha
-    desc: Alpha of Xft font. Must be a value at or between 1 and 0.
+    deprecated_since: 1.24.3
+    desc: |-
+      Replaced by [`text_alpha`](#text_alpha); it unifies the old X11 `xftalpha`
+      and Wayland `textalpha` settings.
   - name: xinerama_head
-    desc: Specify a Xinerama head.
+    desc: |-
+      Select a monitor by its zero-based index on X11. With RandR 1.5 or later,
+      if that monitor disappears, Conky uses an available monitor. It returns
+      to the original monitor when it reappears, even if its index has changed.

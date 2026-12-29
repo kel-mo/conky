@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -33,6 +33,8 @@
 #include <unistd.h>
 #include <cctype>
 #include <cerrno>
+#include <limits>
+#include <optional>
 #include "../conky.h"
 #include "../content/specials.h"
 #include "../content/text_object.h"
@@ -73,15 +75,20 @@
 static struct fs_stat fs_stats_[MAX_FS_STATS];
 struct fs_stat *fs_stats = fs_stats_;
 
+static conky::range_config_setting<double> fs_update_interval(
+    "fs_update_interval", 0.0, std::numeric_limits<double>::max(), 13.0, false);
+static std::optional<double> last_fs_update;
+
 static void update_fs_stat(struct fs_stat *fs);
 
 void get_fs_type(const char *path, char *result);
 
 int update_fs_stats() {
   unsigned i;
-  static double last_fs_update = 0.0;
-
-  if (current_update_time - last_fs_update < 13) { return 0; }
+  if (last_fs_update &&
+      current_update_time - *last_fs_update < fs_update_interval.get(*state)) {
+    return 0;
+  }
 
   for (i = 0; i < MAX_FS_STATS; ++i) {
     if (fs_stats[i].set != 0) { update_fs_stat(&fs_stats[i]); }
@@ -91,6 +98,7 @@ int update_fs_stats() {
 }
 
 void clear_fs_stats() {
+  last_fs_update.reset();
   unsigned i;
   for (i = 0; i < MAX_FS_STATS; ++i) {
     memset(&fs_stats[i], 0, sizeof(struct fs_stat));
@@ -112,11 +120,15 @@ struct fs_stat *prepare_fs_stat(const char *s) {
     }
   }
   /* new path */
+  if (strlen(s) >= sizeof(next->path)) {
+    LOG_WARNING("path is too long for fs stats, ignoring '{}'", s);
+    return nullptr;
+  }
   if (next == nullptr) {
     LOG_WARNING("too many fs stats (max {}), ignoring '{}'", MAX_FS_STATS, s);
     return nullptr;
   }
-  strncpy(next->path, s, DEFAULT_TEXT_BUFFER_SIZE);
+  snprintf(next->path, sizeof(next->path), "%s", s);
   next->set = 1;
   next->errored = 0;
   update_fs_stat(next);

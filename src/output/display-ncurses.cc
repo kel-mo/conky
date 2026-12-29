@@ -2,11 +2,11 @@
  *
  * Conky, a system monitor, based on torsmo
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (C) 2018 François Revol et al.
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -26,28 +26,23 @@
 
 #include <config.h>
 
+#include <ncurses.h>
+#include <utility>
+
 #include "../conky.h"
 #include "../content/colours.hh"
+#include "../lua/colour-settings.hh"
 #include "display-ncurses.hh"
-#include "gui.h"
-#include "nc.h"
+#include "output-setting.hh"
 
-#include <iostream>
-#include <sstream>
-#include <unordered_map>
-
-#include <ncurses.h>
-
-extern WINDOW* ncurses_window;
+WINDOW* ncurses_window;
 
 namespace conky {
 namespace {
 conky::display_output_ncurses ncurses_output;
+SCREEN* active_terminal = nullptr;
+SCREEN* pending_terminal = nullptr;
 }  // namespace
-template <>
-void register_output<output_t::NCURSES>(display_outputs_t& outputs) {
-  outputs.push_back(&ncurses_output);
-}
 
 // namespace priv {
 
@@ -91,17 +86,31 @@ Colour from_ncurses(int nccolor) {
 }
 
 display_output_ncurses::display_output_ncurses()
-    : display_output_console("ncurses") {}
+    : display_output_console("ncurses", output_t::NCURSES) {}
 
-bool display_output_ncurses::detect() {
-  if (out_to_ncurses.get(*state)) {
-    LOG_DEBUG("display output '{}' enabled in config", name);
-    return true;
+bool ncurses_prepare_reload() {
+  if (active_terminal) { return true; }
+  pending_terminal = newterm(nullptr, stdout, stdin);
+  return pending_terminal != nullptr;
+}
+
+void ncurses_cancel_reload() {
+  if (pending_terminal) {
+    endwin();
+    delscreen(std::exchange(pending_terminal, nullptr));
   }
-  return false;
 }
 
 bool display_output_ncurses::initialize() {
+  if (!active_terminal) {
+    active_terminal = pending_terminal
+                          ? std::exchange(pending_terminal, nullptr)
+                          : newterm(nullptr, stdout, stdin);
+  }
+  if (!active_terminal) { return false; }
+  ncurses_window = stdscr;
+  start_color();
+
   for (int i = 0; i < COLORS_CUSTOM; i++) {
     Colour c = color[i].get(*state);
     init_color(COLORS_BUILTIN + i, (1000 * c.red) / 255, (1000 * c.green) / 255,
@@ -109,11 +118,17 @@ bool display_output_ncurses::initialize() {
     ncurses_colors[COLORS_BUILTIN + i] = c;
   }
 
-  is_active = ncurses_window != nullptr;
-  return is_active;
+  return ncurses_window != nullptr;
 }
 
-bool display_output_ncurses::shutdown() { return false; }
+bool display_output_ncurses::shutdown() {
+  if (ncurses_window != nullptr) {
+    endwin();
+    delscreen(std::exchange(active_terminal, nullptr));
+    ncurses_window = nullptr;
+  }
+  return false;
+}
 
 void display_output_ncurses::set_foreground_color(Colour c) {
   int nccolor = to_ncurses(c);

@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -210,6 +210,7 @@ static void do_format_time(struct text_object *obj, char *p,
           temp = nullptr;
           if (*currentchar == '\\' && hidestring == 0) {
             currentchar++;
+            if (*currentchar == 0) { break; }
             switch (*currentchar) {
               case 'w':
                 safe_asprintf(&temp, "%d", weeks);
@@ -235,10 +236,11 @@ static void do_format_time(struct text_object *obj, char *p,
                     safe_asprintf(&temp, "%d", (int)seconds);
                   } else {
                     safe_asprintf(&temp, "%.9f", seconds);
-                    while (*(temp + strlen(temp) - 1) == '0' ||
-                           *(temp + strlen(temp) - 1) == '.') {
-                      *(temp + strlen(temp) - 1) = 0;
-                    }
+                    // strip trailing zeros, and a decimal point left behind
+                    size_t length = strlen(temp);
+                    while (length > 1 && temp[length - 1] == '0') { length--; }
+                    if (length > 1 && temp[length - 1] == '.') { length--; }
+                    temp[length] = 0;
                   }
                 } else {
                   currentchar--;
@@ -288,9 +290,8 @@ static void do_format_time(struct text_object *obj, char *p,
             output_length++;
           }
           if (temp != nullptr) {
-            if (output_length + strlen(temp) < p_max_size - 1) {
-              strncpy(p + output_length, temp,
-                      p_max_size - output_length + strlen(temp));
+            if (output_length + strlen(temp) < p_max_size) {
+              memcpy(p + output_length, temp, strlen(temp));
               output_length += strlen(temp);
             } else {
               LOG_WARNING("the format string for $format_time is too long");

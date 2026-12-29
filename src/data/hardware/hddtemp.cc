@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -40,6 +40,9 @@
 #include "../../logging.h"
 
 #define BUFLEN 512
+
+/* enough for over a thousand drives */
+#define MAX_REPLY_SIZE 65536
 
 static conky::simple_config_setting<std::string> hddtemp_host("hddtemp_host",
                                                               "localhost",
@@ -94,12 +97,13 @@ static char *fetch_hddtemp_output(void) {
   int sockfd;
   char *buf = nullptr;
   int buflen, offset = 0, rlen;
-  struct addrinfo hints, *result, *rp;
+  struct addrinfo *result, *rp;
   int i;
 
-  memset(&hints, 0, sizeof(hints));
-  hints.ai_family = AF_INET; /* XXX: hddtemp has no ipv6 support (yet?) */
-  hints.ai_socktype = SOCK_STREAM;
+  struct addrinfo hints = {
+      .ai_family = AF_INET, /* XXX: hddtemp has no ipv6 support (yet?) */
+      .ai_socktype = SOCK_STREAM,
+  };
 
   if ((i = getaddrinfo(hddtemp_host.get(*state).c_str(),
                        hddtemp_port.get(*state).c_str(), &hints, &result))) {
@@ -125,7 +129,9 @@ static char *fetch_hddtemp_output(void) {
   buf = (char *)malloc(buflen);
   while ((rlen = recv(sockfd, buf + offset, buflen - offset - 1, 0)) > 0) {
     offset += rlen;
-    if (buflen - offset < 1) {
+    /* leave room for the null byte and at least one more to receive */
+    if (buflen - offset < 2) {
+      if (buflen >= MAX_REPLY_SIZE) break;
       buflen += 1024;
       buf = (char *)realloc(buf, buflen);
     }
@@ -168,6 +174,8 @@ again:
   cval = ++p;
   if (!(p = strchr(p, line_s[0]))) goto out_fail;
   *(p++) = '\0';
+  /* the reply can end early */
+  if (!*p) goto out_fail;
   *unit = *(p++);
   *val = strtol(cval, &endptr, 10);
   if (*endptr) {
@@ -178,7 +186,7 @@ again:
   }
 
   /* preset p for next call */
-  p++;
+  if (*p) p++;
 
   return 0;
 out_fail:

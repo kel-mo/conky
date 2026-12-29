@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -71,10 +71,6 @@
 #include "common.h"
 #include "content/text_object.h"
 
-#ifdef BUILD_WAYLAND
-#include "output/wl.h"
-#endif /* BUILD_WAYLAND */
-
 #ifdef BUILD_X11
 #include "lua/x11-settings.h"
 #include "output/x11.h"
@@ -86,10 +82,10 @@
 #ifdef BUILD_XDAMAGE
 #include <X11/extensions/Xdamage.h>
 #endif
+#endif /* BUILD_X11 */
 #ifdef BUILD_IMLIB2
 #include "conky-imlib2.h"
 #endif /* BUILD_IMLIB2 */
-#endif /* BUILD_X11 */
 
 #ifdef BUILD_NCURSES
 #include <ncurses.h>
@@ -124,7 +120,6 @@
 #include "data/timeinfo.h"
 #include "data/top.h"
 #include "logging.h"
-#include "output/nc.h"
 
 #ifdef BUILD_MYSQL
 #include "data/mysql.h"
@@ -181,6 +176,7 @@ const char builtin_config_magic[] = "==builtin==";
 #undef SIGNAL_BLOCKING
 
 void clean_up(void);
+static void retire_runtime(const conky::display_reload *replacement);
 
 /* disable inotify auto reload feature if desired */
 static conky::simple_config_setting<bool> disable_auto_reload(
@@ -203,16 +199,6 @@ static conky::simple_config_setting<bool> format_human_readable(
     "format_human_readable", true, true);
 conky::simple_config_setting<std::string> units_spacer("units_spacer", "",
                                                        false);
-
-conky::simple_config_setting<bool> out_to_stdout("out_to_console",
-// Default value is false, unless we are building without X
-#ifdef BUILD_GUI
-                                                 false,
-#else
-                                                 true,
-#endif
-                                                 false);
-conky::simple_config_setting<bool> out_to_stderr("out_to_stderr", false, false);
 
 int top_cpu, top_mem, top_time;
 #ifdef BUILD_IOSTATS
@@ -263,6 +249,21 @@ extern kvm_t *kd;
 /* prototypes for internally used functions */
 static void signal_handler(int /*sig*/);
 static void reload_config();
+
+/* Set while reload_config() tears down and rebuilds the config so X11
+ * cleanup/initialise can skip window+display teardown and reuse the live
+ * window. Set here rather than in the X11 layer so the flag's lifetime is
+ * tied to the reload cycle by reload_guard below. */
+std::atomic<bool> g_is_reloading{false};
+
+struct reload_guard {
+  explicit reload_guard(bool reuse) {
+    g_is_reloading.store(reuse, std::memory_order_relaxed);
+  }
+  ~reload_guard() { g_is_reloading.store(false, std::memory_order_relaxed); }
+  reload_guard(const reload_guard &) = delete;
+  reload_guard &operator=(const reload_guard &) = delete;
+};
 
 static const char *suffixes[] = {_nop("B"),   _nop("KiB"), _nop("MiB"),
                                  _nop("GiB"), _nop("TiB"), _nop("PiB"),
@@ -390,12 +391,8 @@ conky::range_config_setting<unsigned int> text_buffer_size(
     "text_buffer_size", DEFAULT_TEXT_BUFFER_SIZE,
     std::numeric_limits<unsigned int>::max(), DEFAULT_TEXT_BUFFER_SIZE, false);
 
-/* pad percentages to decimals? */
+/* Width for percent_print when use_spacer is enabled (see percent_print). */
 static conky::simple_config_setting<int> pad_percents("pad_percents", 0, false);
-
-static char *global_text = nullptr;
-
-char *get_global_text() { return global_text; }
 
 long global_text_lines;
 
@@ -509,9 +506,13 @@ int spaced_print(char *buf, int size, const char *format, int width, ...) {
 /* print percentage values
  *
  * - i.e., unsigned values between 0 and 100
- * - respect the value of pad_percents */
+ * - when use_spacer is left/right, pad to at least 3 columns so values
+ *   align like other spaced sensors (1% / 10% / 100%)
+ * - pad_percents can widen further; it is unused when use_spacer is none */
 int percent_print(char *buf, int size, unsigned value) {
-  return spaced_print(buf, size, "%u", pad_percents.get(*state), value);
+  int width = pad_percents.get(*state);
+  if (use_spacer.get(*state) != NO_SPACER) { width = std::max(width, 3); }
+  return spaced_print(buf, size, "%u", width, value);
 }
 
 /* converts from bytes to human readable format (K, M, G, T)
@@ -711,7 +712,9 @@ static void generate_text() {
 
   generate_text_internal(p, max_user_text.get(*state), global_root_object);
   unsigned int mw = max_text_width.get(*state);
-  unsigned int tbs = text_buffer_size.get(*state);
+  // text_buffer itself holds max_user_text bytes
+  unsigned int tbs =
+      std::min(text_buffer_size.get(*state), max_user_text.get(*state));
   if (mw > 0) {
     for (i = 0, j = 0; p[i] != 0; i++) {
       if (p[i] == '\n') {
@@ -795,7 +798,9 @@ static int get_string_width_special(char *s, int special_index) {
   p = strndup(s, text_buffer_size.get(*state));
   final = p;
 
-  for (i = 0; i <= special_index; i++) { current = current->next; }
+  for (i = 0; i <= special_index && current != nullptr; i++) {
+    current = current->next;
+  }
 
   while (*p != 0) {
     if (*p == SPECIAL_CHAR) {
@@ -805,49 +810,55 @@ static int get_string_width_special(char *s, int special_index) {
       /*for (i = 0; i < static_cast<long>(strlen(p)); i++) {
         *(p + i) = *(p + i + 1);
       }*/
-      if (current->type == text_node_t::GRAPH ||
-          current->type == text_node_t::GAUGE ||
-          current->type == text_node_t::BAR) {
-        width += current->width;
-      }
-      if (current->type == text_node_t::FONT) {
-        // put all following text until the next fontchange/stringend in
-        // influenced_by_font but do not include specials
-        char *influenced_by_font = strdup(p);
-        special_node *current_after_font = current;
-        // influenced_by_font gets special chars removed, so after this loop i
-        // counts the number of letters (not special chars) influenced by font
-        for (i = 0; influenced_by_font[i] != 0; i++) {
-          if (influenced_by_font[i] == SPECIAL_CHAR) {
-            // remove specials and stop at fontchange
-            current_after_font = current_after_font->next;
-            if (current_after_font->type == text_node_t::FONT) {
-              influenced_by_font[i] = 0;
-              break;
+      /* guard against more SPECIAL_CHARs than special nodes */
+      if (current != nullptr) {
+        if (current->type == text_node_t::GRAPH ||
+            current->type == text_node_t::GAUGE ||
+            current->type == text_node_t::BAR) {
+          width += current->width;
+        }
+        if (current->type == text_node_t::FONT) {
+          // put all following text until the next fontchange/stringend in
+          // influenced_by_font but do not include specials
+          char *influenced_by_font = strdup(p);
+          special_node *current_after_font = current;
+          // influenced_by_font gets special chars removed, so after this loop
+          // i counts the number of letters (not special chars) influenced by
+          // font
+          for (i = 0; influenced_by_font[i] != 0; i++) {
+            if (influenced_by_font[i] == SPECIAL_CHAR) {
+              // remove specials and stop at fontchange
+              current_after_font = current_after_font->next;
+              if (current_after_font == nullptr ||
+                  current_after_font->type == text_node_t::FONT) {
+                influenced_by_font[i] = 0;
+                break;
+              }
+              remove_first_char(&influenced_by_font[i]);
             }
-            remove_first_char(&influenced_by_font[i]);
+          }
+          // add the length of influenced_by_font in the new font to width
+          int orig_font = selected_font;
+          selected_font = current->font_added;
+          width += calc_text_width(influenced_by_font);
+          selected_font = orig_font;
+          free(influenced_by_font);
+          // make sure the chars counted in the new font are not again counted
+          // in the old font
+          int specials_skipped = 0;
+          while (i > 0) {
+            if (p[specials_skipped] != SPECIAL_CHAR) {
+              remove_first_char(&p[specials_skipped]);
+              // i only counts non-special chars, so only decrement it for
+              // those
+              i--;
+            } else {
+              specials_skipped++;
+            }
           }
         }
-        // add the length of influenced_by_font in the new font to width
-        int orig_font = selected_font;
-        selected_font = current->font_added;
-        width += calc_text_width(influenced_by_font);
-        selected_font = orig_font;
-        free(influenced_by_font);
-        // make sure the chars counted in the new font are not again counted
-        // in the old font
-        int specials_skipped = 0;
-        while (i > 0) {
-          if (p[specials_skipped] != SPECIAL_CHAR) {
-            remove_first_char(&p[specials_skipped]);
-            // i only counts non-special chars, so only decrement it for those
-            i--;
-          } else {
-            specials_skipped++;
-          }
-        }
+        current = current->next;
       }
-      current = current->next;
     } else {
       p++;
     }
@@ -965,7 +976,9 @@ static int text_size_updater(char *s, int special_index) {
   char *p;
   special_node *current = specials;
 
-  for (int i = 0; i < special_index; i++) { current = current->next; }
+  for (int i = 0; i < special_index && current != nullptr; i++) {
+    current = current->next;
+  }
 
   if (display_output() == nullptr || !display_output()->graphical()) {
     return 0;
@@ -978,34 +991,42 @@ static int text_size_updater(char *s, int special_index) {
       w += get_string_width(s);
       *p = SPECIAL_CHAR;
 
-      if (current->type == text_node_t::BAR ||
-          current->type == text_node_t::GAUGE ||
-          current->type == text_node_t::GRAPH) {
-        w += current->width;
-        if (current->height > cur_y_add && current->height > font_height()) {
-          cur_y_add = current->height;
-        }
-      } else if (current->type == text_node_t::OFFSET) {
-        if (current->arg > 0) { w += current->arg; }
-      } else if (current->type == text_node_t::VOFFSET) {
-        last_font_height += current->arg;
-      } else if (current->type == text_node_t::GOTO) {
-        if (current->arg > cur_x) { w = static_cast<int>(current->arg); }
-      } else if (current->type == text_node_t::TAB) {
-        int start = current->arg;
-        int step = current->width;
+      /* guard against more SPECIAL_CHARs than special nodes */
+      if (current != nullptr) {
+        if (current->type == text_node_t::BAR ||
+            current->type == text_node_t::GAUGE ||
+            current->type == text_node_t::GRAPH) {
+          w += current->width;
+          if (current->height > cur_y_add && current->height > font_height()) {
+            cur_y_add = current->height;
+          }
+        } else if (current->type == text_node_t::OFFSET) {
+          if (current->arg > 0) { w += current->arg; }
+        } else if (current->type == text_node_t::VOFFSET) {
+          last_font_height += current->arg;
+        } else if (current->type == text_node_t::GOTO) {
+          if (current->arg > cur_x) { w = static_cast<int>(current->arg); }
+        } else if (current->type == text_node_t::TAB) {
+          int start = current->arg;
+          int step = current->width;
 
-        if ((step == 0) || step < 0) { step = 10; }
-        w += step - (cur_x - text_start.x() - start) % step;
-      } else if (current->type == text_node_t::FONT) {
-        selected_font = current->font_added;
-        if (font_height() > last_font_height) {
-          last_font_height = font_height();
+          if ((step == 0) || step < 0) { step = 10; }
+          w += step - (cur_x - text_start.x() - start) % step;
+        } else if (current->type == text_node_t::FONT) {
+          /* mirror draw_each_line_inner(): a font change moves the baseline
+           * down by the rise in ascent (never up), and the line ends with
+           * the descent of its last font. Adding the difference keeps the
+           * voffsets already counted on this line. */
+          int old_ascent = font_ascent();
+          int old_descent = font_descent();
+          selected_font = current->font_added;
+          last_font_height += std::max(0, font_ascent() - old_ascent) +
+                              font_descent() - old_descent;
         }
+        current = current->next;
       }
 
       special_index++;
-      current = current->next;
       s = p + 1;
     }
     p++;
@@ -1205,7 +1226,14 @@ int draw_each_line_inner(char *s, int special_index, int last_special_applied) {
       }
       /* draw special */
       special_node *current = specials;
-      for (int i = 0; i < special_index; i++) { current = current->next; }
+      for (int i = 0; i < special_index && current != nullptr; i++) {
+        current = current->next;
+      }
+      /* guard against more SPECIAL_CHARs than special nodes: fall back to a
+       * dummy NONSPECIAL node so drawing degrades gracefully instead of
+       * dereferencing past the end of the list */
+      static special_node null_special{};
+      if (current == nullptr) { current = &null_special; }
       switch (current->type) {
 #ifdef BUILD_GUI
         case text_node_t::HORIZONTAL_LINE:
@@ -1246,7 +1274,7 @@ int draw_each_line_inner(char *s, int special_index, int last_special_applied) {
               display_output()->draw_line(text_offset.x() + cur_x,
                                           text_offset.y() + cur_y - mid / 2,
                                           text_offset.x() + cur_x + w,
-                                          text_offset.x() + cur_y - mid / 2);
+                                          text_offset.y() + cur_y - mid / 2);
             }
           }
           break;
@@ -1271,9 +1299,11 @@ int draw_each_line_inner(char *s, int special_index, int last_special_applied) {
 
               display_output()->draw_rect(text_offset.x() + cur_x,
                                           text_offset.y() + by, w, h);
-              display_output()->fill_rect(text_offset.x() + cur_x,
-                                          text_offset.y() + by,
-                                          w * bar_usage / scale, h);
+              const int filled_width = w * bar_usage / scale;
+              const int fill_x = current->invertx ? w - filled_width : 0;
+              display_output()->fill_rect(text_offset.x() + cur_x + fill_x,
+                                          text_offset.y() + by, filled_width,
+                                          h);
             }
             if (h > cur_y_add && h > font_h) { cur_y_add = h; }
           }
@@ -1647,18 +1677,13 @@ void draw_stuff() {
 #ifdef BUILD_GUI
   llua_draw_pre_hook();
 
-#ifdef BUILD_IMLIB2
-  text_offset = conky::vec2i::Zero();
-  cimlib_render(text_start.x(), text_start.y(), window.geometry.width(),
-                window.geometry.height(),
-                imlib_cache_flush_interval.get(*state),
-                imlib_draw_blended.get(*state));
-#endif /* BUILD_IMLIB2 */
-
   for (auto output : display_outputs()) {
     if (!output->graphical()) continue;
     // XXX: we assume a single graphical display
     set_display_output(output);
+
+    text_offset = conky::vec2i::Zero();
+    output->draw_images();
 
     selected_font = 0;
     if (draw_shades.get(*state) && !draw_outline.get(*state)) {
@@ -1686,7 +1711,7 @@ void draw_stuff() {
 
     selected_font = 0;
     set_foreground_color(default_color.get(*state));
-    unset_display_output();
+    set_display_output(nullptr);
   }
 
 #endif /* BUILD_GUI */
@@ -1749,158 +1774,7 @@ bool is_on_battery() {  // checks if at least one battery specified in
 
 volatile sig_atomic_t g_sigterm_pending, g_sighup_pending, g_sigusr2_pending;
 
-void get_system_details() {
-  char *session_ty = getenv("XDG_SESSION_TYPE");
-  if (session_ty == nullptr) {
-    info.system.session = conky::info::display_session::unknown;
-  } else if (std::strcmp(session_ty, "x11") == 0) {
-    info.system.session = conky::info::display_session::x11;
-  } else if (std::strcmp(session_ty, "wayland") == 0) {
-    info.system.session = conky::info::display_session::wayland;
-  } else {
-    info.system.session = conky::info::display_session::unknown;
-  }
-
-  info.system.wm_name = getenv("XDG_CURRENT_DESKTOP");
-  // Per spec, XDG_CURRENT_DESKTOP is a colon-separated list (e.g.
-  // "ubuntu:GNOME" on Ubuntu). The first matching token wins.
-  // Others below are non-standard:
-  if (info.system.wm_name == nullptr) {
-    info.system.wm_name = getenv("XDG_SESSION_DESKTOP");
-  }
-  if (info.system.wm_name == nullptr) {
-    info.system.wm_name = getenv("DESKTOP_SESSION");
-  }
-  if (info.system.wm_name == nullptr) {
-    info.system.wm_name = getenv("GDMSESSION");
-  }
-
-#ifdef ENABLE_RUNTIME_TWEAKS
-  std::vector<std::string_view> wm_name_tokens;
-  if (info.system.wm_name != nullptr) {
-    std::string_view rest{info.system.wm_name};
-    while (!rest.empty()) {
-      auto sep = rest.find(':');
-      wm_name_tokens.push_back(rest.substr(0, sep));
-      if (sep == std::string_view::npos) { break; }
-      rest.remove_prefix(sep + 1);
-    }
-  }
-
-  const auto is_wayland = [&]() {
-#ifndef BUILD_WAYLAND
-    return info.system.session == conky::info::display_session::wayland;
-#else
-    // ignore wayland WMs
-    return false;
-#endif
-  };
-
-  const auto is_session = [](std::string_view token, auto &&...names) {
-    return ((token == std::string_view{names}) || ...);
-  };
-
-  // Only add is_wayland guard for WM/DE that will never support another display
-  // session protocol. e.g. Budgie will (or has) switch(ed) to Wayland at some
-  // point, but older versions may use X11, so it needs to be detected for both
-  // X11 and Wayland.
-  const auto detect_session = [&](std::string_view token) {
-    if (is_session(token, "GNOME")) {
-      info.system.wm = conky::info::window_manager::mutter;
-    } else if (is_session(token, "GNOME Classic", "metacity")) {
-      info.system.wm = conky::info::window_manager::metacity;
-    } else if (is_session(token, "MATE")) {
-      info.system.wm = conky::info::window_manager::marco;
-    } else if (is_session(token, "XFCE", "XFCE4")) {
-      info.system.wm = conky::info::window_manager::xfwm;
-    } else if (is_session(token, "KDE", "Plasma", "KDE Plasma")) {
-      info.system.wm = conky::info::window_manager::kwin;
-    } else if (is_session(token, "LXDE", "LXQt")) {
-      info.system.wm = conky::info::window_manager::openbox;
-    } else if (is_session(token, "Unity")) {
-      info.system.wm = conky::info::window_manager::compiz;
-    } else if (is_session(token, "Cinnamon")) {
-      // Muffin → Mutter
-      info.system.wm = conky::info::window_manager::mutter;
-    } else if (!is_wayland() && is_session(token, "Openbox")) {
-      // Openbox doesn't set any session name env variables; must be set
-      // manually
-      info.system.wm = conky::info::window_manager::openbox;
-    } else if (!is_wayland() && is_session(token, "Fluxbox")) {
-      // Fluxbox doesn't set any session name env variables; must be set
-      // manually
-      info.system.wm = conky::info::window_manager::fluxbox;
-    } else if (!is_wayland() && (is_session(token, "i3", "i3wm"))) {
-      info.system.wm = conky::info::window_manager::i3;
-    } else if (is_wayland() && is_session(token, "Hyprland")) {
-      info.system.wm = conky::info::window_manager::hyprland;
-    } else if (is_wayland() && is_session(token, "Sway")) {
-      info.system.wm = conky::info::window_manager::sway;
-    } else if (!is_wayland() && is_session(token, "bspwm")) {
-      info.system.wm = conky::info::window_manager::bspwm;
-    } else if (is_session(token, "awesome")) {
-      // some talks about adding Wayland support
-      info.system.wm = conky::info::window_manager::awesome;
-    } else if (!is_wayland() && is_session(token, "dwm")) {
-      info.system.wm = conky::info::window_manager::dwm;
-    } else if (!is_wayland() && is_session(token, "herbstluftwm")) {
-      info.system.wm = conky::info::window_manager::herbstluftwm;
-    } else if (!is_wayland() && is_session(token, "qtile")) {
-      info.system.wm = conky::info::window_manager::qtile;
-    } else if (!is_wayland() && is_session(token, "windowmaker")) {
-      info.system.wm = conky::info::window_manager::windowmaker;
-    } else if (is_wayland() && is_session(token, "Wayfire")) {
-      info.system.wm = conky::info::window_manager::wayfire;
-    } else if (is_wayland() && is_session(token, "River")) {
-      info.system.wm = conky::info::window_manager::river;
-    } else if (is_session(token, "Budgie")) {
-      // Budgie → Mutter
-      info.system.wm = conky::info::window_manager::mutter;
-    } else if (is_session(token, "Deepin")) {
-      info.system.wm = conky::info::window_manager::dde;
-    } else if (is_session(token, "Enlightenment", "E17")) {
-      info.system.wm = conky::info::window_manager::enlightenment;
-    } else {
-      return false;
-    }
-
-    return true;
-  };
-
-  bool detected_session = false;
-  for (const auto &token : wm_name_tokens) {
-    if (detect_session(token)) {
-      detected_session = true;
-      break;
-    }
-  }
-
-  if (!detected_session) {
-    info.system.wm_name = "unknown";
-    info.system.wm = conky::info::window_manager::unknown;
-
-    // probably a misconfigured system... let's attempt a few more things
-    if (getenv("CINNAMON_VERSION") != nullptr) {
-      info.system.wm_name = "Cinnamon";
-      info.system.wm = conky::info::window_manager::mutter;
-    }
-
-    // TODO: Doesn't work yet. Process information is not yet populated.
-    if (is_process_running("openbox")) {
-      info.system.wm_name = "Openbox";
-      info.system.wm = conky::info::window_manager::openbox;
-    }
-  }
-#endif
-
-  if (session_ty != nullptr) {
-    if (info.system.wm_name != nullptr) {
-      LOG_INFO("'{}' {} session running", info.system.wm_name, session_ty);
-    } else {
-      LOG_INFO("unknown {} session running", session_ty);
-    }
-  }
-}
+conky::info::system *user_system() { return &info.system; }
 
 void main_loop() {
   auto _scope = LOG_SCOPE("main_loop");
@@ -1912,10 +1786,18 @@ void main_loop() {
   double t;
 #endif /* BUILD_GUI */
 #ifdef HAVE_SYS_INOTIFY_H
-  int inotify_config_wd = -1;
-#define INOTIFY_EVENT_SIZE (sizeof(struct inotify_event))
-#define INOTIFY_BUF_LEN (20 * (INOTIFY_EVENT_SIZE + 16)) + 1
-  char inotify_buff[INOTIFY_BUF_LEN];
+  int config_watch = -1, directory_watch = -1;
+  const auto config_dir = current_config.has_parent_path()
+                              ? current_config.parent_path()
+                              : std::filesystem::path(".");
+  const auto config_name = current_config.filename().string();
+  constexpr uint32_t file_events =
+      IN_CLOSE_WRITE | IN_DELETE_SELF | IN_MOVE_SELF;
+  constexpr uint32_t directory_events = IN_CLOSE_WRITE | IN_MOVED_TO;
+  alignas(inotify_event) char inotify_buffer[4096];
+  const auto remove_watch = [](int &watch) {
+    if (watch >= 0) { inotify_rm_watch(inotify_fd, std::exchange(watch, -1)); }
+  };
 #endif /* HAVE_SYS_INOTIFY_H */
 
 #ifdef SIGNAL_BLOCKING
@@ -1924,8 +1806,6 @@ void main_loop() {
   sigaddset(&newmask, SIGTERM);
   sigaddset(&newmask, SIGUSR1);
 #endif
-
-  get_system_details();
 
   last_update_time = 0.0;
   /* Align the update grid to wall-clock (not monotonic) second boundaries so
@@ -2009,51 +1889,51 @@ void main_loop() {
       for (auto output : display_outputs()) output->sigterm_cleanup();
     }
 #ifdef HAVE_SYS_INOTIFY_H
-    if (!disable_auto_reload.get(*state) && inotify_fd != -1 &&
-        inotify_config_wd == -1 && !current_config.empty()) {
-      inotify_config_wd =
-          inotify_add_watch(inotify_fd, current_config.c_str(), IN_MODIFY);
-    }
-    if (!disable_auto_reload.get(*state) && inotify_fd != -1 &&
-        inotify_config_wd != -1 && !current_config.empty()) {
-      int len = 0, idx = 0;
-      fd_set descriptors;
-      struct timeval time_to_wait;
+    if (inotify_fd >= 0) {
+      const bool watching = !disable_auto_reload.get(*state);
+      if (watching) {
+        if (directory_watch < 0) {
+          directory_watch = inotify_add_watch(inotify_fd, config_dir.c_str(),
+                                              directory_events);
+        }
+        if (config_watch < 0) {
+          config_watch = inotify_add_watch(inotify_fd, current_config.c_str(),
+                                           file_events);
+        }
+      } else {
+        remove_watch(config_watch);
+        remove_watch(directory_watch);
+      }
 
-      FD_ZERO(&descriptors);
-      FD_SET(inotify_fd, &descriptors);
-
-      time_to_wait.tv_sec = time_to_wait.tv_usec = 0;
-
-      select(inotify_fd + 1, &descriptors, nullptr, NULL, &time_to_wait);
-      if (FD_ISSET(inotify_fd, &descriptors)) {
-        /* process inotify events */
-        len = read(inotify_fd, inotify_buff, INOTIFY_BUF_LEN - 1);
-        inotify_buff[len] = 0;
-        while (len > 0 && idx < len) {
-          struct inotify_event *ev = (struct inotify_event *)&inotify_buff[idx];
-          if (ev->wd == inotify_config_wd &&
-              (ev->mask & IN_MODIFY || ev->mask & IN_IGNORED)) {
-            /* current_config should be reloaded */
-            LOG_INFO("'{}' modified, reloading", current_config);
-            reload_config();
-            if (ev->mask & IN_IGNORED) {
-              /* for some reason we get IN_IGNORED here
-               * sometimes, so we need to re-add the watch */
-              inotify_config_wd = inotify_add_watch(
-                  inotify_fd, current_config.c_str(), IN_MODIFY);
+      bool config_changed = false;
+      for (ssize_t read_size; (read_size = read(inotify_fd, inotify_buffer,
+                                                sizeof(inotify_buffer))) > 0;) {
+        for (ssize_t offset = 0; offset < read_size;) {
+          const auto &event =
+              *reinterpret_cast<const inotify_event *>(inotify_buffer + offset);
+          offset += sizeof(event) + event.len;
+          if (event.wd == config_watch) {
+            config_changed |= (event.mask & IN_CLOSE_WRITE) != 0;
+            if (event.mask & IN_IGNORED) {
+              config_watch = -1;
+            } else if (event.mask & (IN_MOVE_SELF | IN_DELETE_SELF)) {
+              remove_watch(config_watch);
             }
-            break;
-          } else {
-            llua_inotify_query(ev->wd, ev->mask);
+          } else if (event.wd == directory_watch) {
+            if (event.mask & IN_IGNORED) { directory_watch = -1; }
+            if (event.len && config_name == event.name) {
+              config_changed |= (event.mask & directory_events) != 0;
+              if (event.mask & IN_MOVED_TO) { remove_watch(config_watch); }
+            }
+          } else if (watching) {
+            llua_inotify_query(event.wd, event.mask);
           }
-          idx += INOTIFY_EVENT_SIZE + ev->len;
         }
       }
-    } else if (disable_auto_reload.get(*state) && inotify_fd != -1) {
-      inotify_rm_watch(inotify_fd, inotify_config_wd);
-      close(inotify_fd);
-      inotify_fd = inotify_config_wd = -1;
+      if (!terminate && config_changed) {
+        LOG_INFO("'{}' modified, reloading", current_config);
+        reload_config();
+      }
     }
 #endif /* HAVE_SYS_INOTIFY_H */
 
@@ -2063,12 +1943,24 @@ void main_loop() {
 
 #ifdef HAVE_SYS_INOTIFY_H
   if (inotify_fd != -1) {
-    inotify_rm_watch(inotify_fd, inotify_config_wd);
+    remove_watch(config_watch);
+    remove_watch(directory_watch);
     close(inotify_fd);
-    inotify_fd = inotify_config_wd = -1;
+    inotify_fd = -1;
   }
 #endif /* HAVE_SYS_INOTIFY_H */
 }
+
+struct config_candidate {
+  std::unique_ptr<lua::state> config = std::make_unique<lua::state>();
+  conky::output_selection_plan plan;
+  std::string text;
+};
+
+static config_candidate prepare_config(int argc, char **argv);
+static void set_default_configurations();
+static void activate_runtime(const std::string &text,
+                             const conky::display_reload *replacement);
 
 /* reload the config file */
 static void reload_config() {
@@ -2082,11 +1974,31 @@ static void reload_config() {
         current_config, getpid());
     return;
   }
-  clean_up();
-  state = std::make_unique<lua::state>();
-  conky::export_symbols(*state);
-  sleep(1); /* slight pause */
-  initialisation(argc_copy, argv_copy);
+  std::optional<config_candidate> candidate;
+  conky::display_reload outputs;
+  try {
+    candidate.emplace(prepare_config(argc_copy, argv_copy));
+    outputs.prepare(candidate->plan, *candidate->config);
+  } catch (const std::exception &error) {
+    LOG_ERROR("reload rejected for '{}': {}; keeping the active configuration",
+              current_config, error.what());
+    return;
+  }
+
+  // Commit: all static checks and backend reservations accepted the candidate.
+  // From here on we are replacing the runtime, not probing its viability.
+  reload_guard reuse(outputs.reuse_x11_drawable());
+  retire_runtime(&outputs);
+  {
+    auto lua_lock = llua_lock_runtime();
+    state = std::move(candidate->config);
+    clear_net_stats();
+    set_default_configurations();
+    llua_init();
+    activate_runtime(candidate->text, &outputs);
+  }
+  next_update_time = get_time();
+  LOG_INFO("reloaded config file '{}'", current_config);
 }
 
 void free_specials(special_node *&current) {
@@ -2097,11 +2009,27 @@ void free_specials(special_node *&current) {
   }
 }
 
-void clean_up(void) {
-  /* free_update_callbacks(); XXX: some new equivalent of this? */
+void clean_up(void) { retire_runtime(nullptr); }
+
+static void retire_runtime(const conky::display_reload *replacement) {
+  conky::stop_all_callbacks();
+  // A stopped HTTP listener joins its worker. Stop it before locking Lua.
+  for (auto *output : conky::active_display_outputs) {
+    if (output->type == conky::output_t::HTTP &&
+        !(replacement && replacement->retains(output))) {
+      output->shutdown();
+    }
+  }
+  auto lua_lock = llua_lock_runtime();
   free_and_zero(info.cpu_usage);
-  for (auto output : display_outputs()) output->cleanup();
-  conky::shutdown_display_outputs();
+  for (auto *output : conky::active_display_outputs) {
+    if (!(replacement && replacement->retains(output))) {
+      output->cleanup();
+      if (output->type != conky::output_t::HTTP) { output->shutdown(); }
+    }
+  }
+  set_display_output(nullptr);
+  conky::active_display_outputs.clear();
 #ifdef BUILD_GUI
   if (!display_output() || !display_output()->graphical()) {
     fonts.clear();  // in set_default_configurations a font is set but not
@@ -2119,7 +2047,7 @@ void clean_up(void) {
   delete_block_and_zero(tmpstring1);
   delete_block_and_zero(tmpstring2);
   delete_block_and_zero(text_buffer);
-  free_and_zero(global_text);
+  updatereset = 0;
 
 #ifdef BUILD_PORT_MONITORS
   tcp_portmon_clear();
@@ -2145,7 +2073,7 @@ void clean_up(void) {
 }
 
 void handle_terminate() {
-  clean_up();
+  if (state) { clean_up(); }
   std::abort();
 }
 
@@ -2170,28 +2098,27 @@ static void set_default_configurations() {
   info.xmms2.playlist = nullptr;
 #endif /* BUILD_XMMS2 */
 
-/* Enable a single output by default based on what was enabled at build-time */
-#ifdef BUILD_WAYLAND
-  state->pushboolean(true);
-  out_to_wayland.lua_set(*state);
-#else
-#ifdef BUILD_X11
-  state->pushboolean(true);
-  out_to_x.lua_set(*state);
-#else
-  state->pushboolean(true);
-  out_to_stdout.lua_set(*state);
-#endif
-#endif
-
   info.users.number = 1;
 }
 
-void load_config_file() {
+int parse_integer_option(const char *value, const char *description) {
+  char *end = nullptr;
+  errno = 0;
+  long parsed = strtol(value, &end, 10);
+  if (errno == ERANGE || end == value || *end != '\0' || parsed < INT_MIN ||
+      parsed > INT_MAX) {
+    USER_ERR("'{}' is not a valid value for {}", value, description);
+  }
+  return static_cast<int>(parsed);
+}
+
+enum class config_load { startup, candidate, syntax, doctor };
+
+static std::string load_config_file(lua::state &l,
+                                    config_load mode = config_load::startup) {
   auto _scope = LOG_SCOPE("load_config", {{"path", current_config.string()}});
   LOG_DEBUG("reading contents from config file '{}'", current_config);
 
-  lua::state &l = *state;
   lua::stack_sentry s(l);
   l.checkstack(2);
 
@@ -2206,6 +2133,7 @@ void load_config_file() {
     }
 #endif
   } catch (lua::syntax_error &e) {
+    if (mode == config_load::syntax) { throw; }
 #ifdef BUILD_OLD_CONFIG
     LOG_WARNING("syntax error ({}) while reading config file '{}'", e.what(),
                 current_config);
@@ -2213,31 +2141,54 @@ void load_config_file() {
     // the strchr thingy skips the first line (#! /usr/bin/lua)
     l.loadstring(strchr(convertconf, '\n'));
     l.pushstring(current_config.c_str());
-    l.call(1, 1);
+    try {
+      l.call(1, 1);
+    } catch (const lua::exception &) { throw conky::error(e.what()); }
 #else
     throw conky::error(
         fmt::format("syntax error ({}) while reading config file", e.what()));
 #endif
   }
+  if (mode == config_load::syntax) { return {}; }
   l.call(0, 0);
+  if (mode == config_load::doctor) { return {}; }
 
   l.getglobal("conky");
+  if (l.type(-1) != lua::TTABLE) {
+    USER_ERR("'conky' must be a table in config");
+  }
+  l.rawgetfield(-1, "config");
+  if (l.type(-1) != lua::TTABLE) {
+    USER_ERR("'conky.config' must be a table in config");
+  }
+  l.pop();
   l.getfield(-1, "text");
   l.replace(-2);
   if (l.type(-1) != lua::TSTRING) {
     throw conky::error(_("missing text block in configuration"));
   }
+  if (mode == config_load::candidate) {
+    size_t size = 0;
+    const char *value = l.tocstring(-1, &size);
+    if (std::string_view(value, size).find('\0') != std::string_view::npos) {
+      USER_ERR("'conky.text' must not contain a NUL byte");
+    }
+  }
 
   /* Remove \\-\n. */
   l.gsub(l.tocstring(-1), "\\\n", "");
-  l.replace(-2);
-  global_text = strdup(l.tocstring(-1));
-  l.pop();
+  return l.tostring(-1);
+}
+
+void prepare_display_doctor_config() {
+  set_default_configurations();
+  set_current_config();
+  load_config_file(*state, config_load::doctor);
 }
 
 inline void reset_optind() {
 #if defined(__FreeBSD__) || defined(__FreeBSD_kernel__) || \
-    defined(__OpenBSD__) || defined(__DragonFly__)
+    defined(__OpenBSD__) || defined(__DragonFly__) || defined(__APPLE__)
   optind = optreset = 1;
 #else
   optind = 0;
@@ -2288,8 +2239,11 @@ const char *getopt_string =
     defined(__NetBSD__) || defined(__OpenBSD__)
     "U"
 #endif /* Linux || FreeBSD || Haiku || NetBSD || OpenBSD */
+#if defined(BUILD_X11) || defined(BUILD_WAYLAND)
+    "X:"
+#endif /* BUILD_X11 || BUILD_WAYLAND */
 #ifdef BUILD_X11
-    "x:y:w:a:X:m:f:"
+    "x:y:w:a:m:f:"
 #ifdef OWN_WINDOW
     "o"
 #endif
@@ -2300,37 +2254,43 @@ const char *getopt_string =
 #endif
     ;
 
-const struct option longopts[] = {{"help", 0, nullptr, 'h'},
-                                  {"version", 0, nullptr, 'v'},
-                                  {"short-version", 0, nullptr, 'V'},
-                                  {"quiet", 0, nullptr, 'q'},
-                                  {"debug", 0, nullptr, 'D'},
-                                  {"concise", 0, nullptr, 'L'},
-                                  {"config", 1, nullptr, 'c'},
+const struct option longopts[] = {
+    {"help", 0, nullptr, 'h'},
+    {"list-devices", 0, nullptr, option_list_devices},
+    {"version", 0, nullptr, 'v'},
+    {"short-version", 0, nullptr, 'V'},
+    {"quiet", 0, nullptr, 'q'},
+    {"debug", 0, nullptr, 'D'},
+    {"concise", 0, nullptr, 'L'},
+    {"config", 1, nullptr, 'c'},
+    {"check-config", optional_argument, nullptr, check_config_option},
 #ifdef BUILD_BUILTIN_CONFIG
-                                  {"print-config", 0, nullptr, 'C'},
+    {"print-config", 0, nullptr, 'C'},
 #endif
-                                  {"daemonize", 0, nullptr, 'd'},
+    {"daemonize", 0, nullptr, 'd'},
+#if defined(BUILD_X11) || defined(BUILD_WAYLAND)
+    {"display", 1, nullptr, 'X'},
+#endif /* BUILD_X11 || BUILD_WAYLAND */
 #ifdef BUILD_X11
-                                  {"alignment", 1, nullptr, 'a'},
-                                  {"display", 1, nullptr, 'X'},
-                                  {"xinerama-head", 1, nullptr, 'm'},
-                                  {"font", 1, nullptr, 'f'},
+    {"alignment", 1, nullptr, 'a'},
+    {"xinerama-head", 1, nullptr, 'm'},
+    {"font", 1, nullptr, 'f'},
 #ifdef OWN_WINDOW
-                                  {"own-window", 0, nullptr, 'o'},
+    {"own-window", 0, nullptr, 'o'},
 #endif
-                                  {"double-buffer", 0, nullptr, 'b'},
-                                  {"window-id", 1, nullptr, 'w'},
+    {"double-buffer", 0, nullptr, 'b'},
+    {"window-id", 1, nullptr, 'w'},
 #endif /* BUILD_X11 */
-                                  {"text", 1, nullptr, 't'},
-                                  {"interval", 1, nullptr, 'u'},
-                                  {"pause", 1, nullptr, 'p'},
+    {"text", 1, nullptr, 't'},
+    {"interval", 1, nullptr, 'u'},
+    {"pause", 1, nullptr, 'p'},
 #if defined(__linux__) || defined(__FreeBSD__) ||        \
     defined(__FreeBSD_kernel__) || defined(__HAIKU__) || \
     defined(__NetBSD__) || defined(__OpenBSD__)
-                                  {"unique", 0, nullptr, 'U'},
+    {"unique", 0, nullptr, 'U'},
 #endif /* Linux || FreeBSD || Haiku || NetBSD || OpenBSD */
-                                  {nullptr, 0, nullptr, 0}};
+    {"doctor", 0, nullptr, option_doctor},
+    {nullptr, 0, nullptr, 0}};
 
 void setup_inotify() {
 #ifdef HAVE_SYS_INOTIFY_H
@@ -2343,20 +2303,141 @@ void setup_inotify() {
   }
 #endif /* HAVE_SYS_INOTIFY_H */
 }
+static void apply_config_options(lua::state &config, std::string &text,
+                                 int argc, char **argv, bool startup) {
+  reset_optind();
+  while (1) {
+    int c = getopt_long(argc, argv, getopt_string, longopts, nullptr);
+    int startup_pause;
+    char *conv_end;
+
+    if (c == -1) { break; }
+
+    errno = 0;
+    const auto valid_number = [&] {
+      return conv_end != optarg && *conv_end == '\0' && errno != ERANGE;
+    };
+    switch (c) {
+      case 'd':
+        config.pushboolean(true);
+        fork_to_background.lua_set(config);
+        break;
+#if defined(BUILD_X11) || defined(BUILD_WAYLAND)
+      case 'X':
+        config.pushstring(optarg);
+        display_name.lua_set(config);
+        break;
+#endif /* BUILD_X11 || BUILD_WAYLAND */
+#ifdef BUILD_X11
+      case 'f':
+        config.pushstring(optarg);
+        font.lua_set(config);
+        break;
+      case 'a':
+        config.pushstring(optarg);
+        text_alignment.lua_set(config);
+        break;
+      case 'm':
+        config.pushinteger(parse_integer_option(optarg, "xinerama-head index"));
+        head_index.lua_set(config);
+        break;
+
+#ifdef OWN_WINDOW
+      case 'o':
+        config.pushboolean(true);
+        own_window.lua_set(config);
+        break;
+#endif
+      case 'b':
+        config.pushboolean(true);
+        use_double_buffer.lua_set(config);
+        break;
+#endif /* BUILD_X11 */
+      case 't':
+        text.assign(optarg, strnlen(optarg, max_user_text.get(config)));
+        convert_escapes(text.data());
+        text.resize(strlen(text.c_str()));
+        break;
+
+      case 'u':
+        config.pushnumber(strtod(optarg, &conv_end));
+        if (!valid_number()) {
+          USER_ERR("'{}' is not a valid update interval", optarg);
+        }
+        update_interval.lua_set(config);
+        break;
+
+      case 'i':
+        config.pushinteger(strtol(optarg, &conv_end, 10));
+        if (!valid_number()) {
+          USER_ERR("'{}' is not a valid number of update times", optarg);
+        }
+        total_run_times.lua_set(config);
+        break;
+#ifdef BUILD_X11
+      case 'x':
+        config.pushinteger(parse_integer_option(optarg, "X-position"));
+        gap_x.lua_set(config);
+        break;
+
+      case 'y':
+        config.pushinteger(parse_integer_option(optarg, "Y-position"));
+        gap_y.lua_set(config);
+        break;
+#endif /* BUILD_X11 */
+      case 'p':
+        if (startup) {
+          startup_pause = strtol(optarg, nullptr, 10);
+          sleep(startup_pause);
+        }
+        break;
+        // case '?' is handled by main.cc
+    }
+  }
+}
+
+static config_candidate prepare_config(int argc, char **argv) {
+  config_candidate candidate;
+  auto &config = *candidate.config;
+  conky::log::validation_scope validation;
+  try {
+    conky::export_symbols(config);
+    candidate.text = load_config_file(config, config_load::candidate);
+    apply_config_options(config, candidate.text, argc, argv, false);
+    conky::validate_config_settings(config);
+    conky::validate_output_settings(config);
+    validate_config_text(config, candidate.text.c_str());
+    candidate.plan = conky::parse_output_settings(config);
+    if (validation.errors()) {
+      throw conky::error("invalid value in configuration");
+    }
+  } catch (const lua::exception &error) {
+    // A Lua exception owns a reference to the state that produced it.
+    throw conky::error(error.what());
+  }
+  return candidate;
+}
+
+void check_config(int argc, char **argv, bool syntax_only) {
+  set_current_config();
+  if (!syntax_only) {
+    (void)prepare_config(argc, argv);
+    return;
+  }
+  lua::state config;
+  conky::export_symbols(config);
+  try {
+    load_config_file(config, config_load::syntax);
+  } catch (const lua::exception &error) { throw conky::error(error.what()); }
+}
+
 void initialisation(int argc, char **argv) {
   auto _scope = LOG_SCOPE("init");
-  struct sigaction act{}, oact{};
-
   clear_net_stats();
   set_default_configurations();
-
   set_current_config();
   llua_init();
-  load_config_file();
-
-  /* handle other command line arguments */
-
-  reset_optind();
+  auto text = load_config_file(*state, config_load::startup);
 
 #if defined(__FreeBSD__) || defined(__FreeBSD_kernel__)
   if ((kd = kvm_open("/dev/null", "/dev/null", "/dev/null", O_RDONLY,
@@ -2365,104 +2446,13 @@ void initialisation(int argc, char **argv) {
   }
 #endif
 
-  while (1) {
-    int c = getopt_long(argc, argv, getopt_string, longopts, nullptr);
-    int startup_pause;
-    char *conv_end;
+  apply_config_options(*state, text, argc, argv, first_pass != 0);
+  activate_runtime(text, nullptr);
+}
 
-    if (c == -1) { break; }
-
-    switch (c) {
-      case 'd':
-        state->pushboolean(true);
-        fork_to_background.lua_set(*state);
-        break;
-#ifdef BUILD_X11
-      case 'f':
-        state->pushstring(optarg);
-        font.lua_set(*state);
-        break;
-      case 'a':
-        state->pushstring(optarg);
-        text_alignment.lua_set(*state);
-        break;
-      case 'm':
-        state->pushinteger(strtol(optarg, &conv_end, 10));
-        if (*conv_end != 0) {
-          USER_ERR("'{}' is not a valid xinerama-head index", optarg);
-        }
-        head_index.lua_set(*state);
-        break;
-      case 'X':
-        state->pushstring(optarg);
-        display_name.lua_set(*state);
-        break;
-
-#ifdef OWN_WINDOW
-      case 'o':
-        state->pushboolean(true);
-        own_window.lua_set(*state);
-        break;
-#endif
-#ifdef BUILD_XDBE
-      case 'b':
-        state->pushboolean(true);
-        use_xdbe.lua_set(*state);
-        break;
-#else
-      case 'b':
-        state->pushboolean(true);
-        use_xpmdb.lua_set(*state);
-        break;
-#endif
-#endif /* BUILD_X11 */
-      case 't':
-        free_and_zero(global_text);
-        global_text = strndup(optarg, max_user_text.get(*state));
-        convert_escapes(global_text);
-        break;
-
-      case 'u':
-        state->pushnumber(strtod(optarg, &conv_end));
-        if (*conv_end != 0) {
-          USER_ERR("'{}' is not a valid update interval", optarg);
-        }
-        update_interval.lua_set(*state);
-        break;
-
-      case 'i':
-        state->pushinteger(strtol(optarg, &conv_end, 10));
-        if (*conv_end != 0) {
-          USER_ERR("'{}' is not a valid number of update times", optarg);
-        }
-        total_run_times.lua_set(*state);
-        break;
-#ifdef BUILD_X11
-      case 'x':
-        state->pushinteger(strtol(optarg, &conv_end, 10));
-        if (*conv_end != 0) {
-          USER_ERR("'{}' is not a valid value for the X-position", optarg);
-        }
-        gap_x.lua_set(*state);
-        break;
-
-      case 'y':
-        state->pushinteger(strtol(optarg, &conv_end, 10));
-        if (*conv_end != 0) {
-          USER_ERR("'{}' is not a valid value for the Y-position", optarg);
-        }
-        gap_y.lua_set(*state);
-        break;
-#endif /* BUILD_X11 */
-      case 'p':
-        if (first_pass != 0) {
-          startup_pause = strtol(optarg, nullptr, 10);
-          sleep(startup_pause);
-        }
-        break;
-        // case '?' is handled by main.cc
-    }
-  }
+static void activate_runtime(const std::string &text,
+                             const conky::display_reload *replacement) {
+  struct sigaction act{}, oact{};
 
   conky::set_config_settings(*state);
 
@@ -2472,9 +2462,6 @@ void initialisation(int argc, char **argv) {
   }
 #endif
 
-  /* generate text and get initial size */
-  extract_variable_text(global_text);
-  free_and_zero(global_text);
   /* fork */
   if (fork_to_background.get(*state) && (first_pass != 0)) {
     int pid = fork();
@@ -2498,6 +2485,19 @@ void initialisation(int argc, char **argv) {
     }
   }
 
+  // Outputs must be initialized before parsing the text: object construction
+  // (e.g. ${color}) queries which backends are actually enabled, which is only
+  // known once initialization has been attempted. Initialization runs after
+  // fork() because X11/Wayland connections cannot survive crossing a fork().
+  if (replacement) {
+    replacement->activate();
+  } else {
+    conky::initialize_display_outputs(*state);
+  }
+
+  /* generate text and get initial size */
+  extract_variable_text(text.c_str());
+
   text_buffer = new char[max_user_text.get(*state)];
   memset(text_buffer, 0, max_user_text.get(*state));
   tmpstring1 = new char[text_buffer_size.get(*state)];
@@ -2505,9 +2505,9 @@ void initialisation(int argc, char **argv) {
   tmpstring2 = new char[text_buffer_size.get(*state)];
   memset(tmpstring2, 0, text_buffer_size.get(*state));
 
-  if (!conky::initialize_display_outputs()) {
-    SYSTEM_ERR("no usable display output found");
-  }
+  // NOTE: Lua globals (llua_setup_window_table, llua_setup_info) depend on
+  // `initialize_display_outputs` running first. We don't expose unpopulated X11
+  // values if X11 will never set them to something valid.
 #ifdef BUILD_GUI
   /* setup lua window globals */
   llua_setup_window_table(

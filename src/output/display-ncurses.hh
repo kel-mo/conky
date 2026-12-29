@@ -2,7 +2,7 @@
  *
  * Conky, a system monitor, based on torsmo
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (C) 2018 François Revol et al.
  *
@@ -23,14 +23,7 @@
 #ifndef DISPLAY_NCURSES_HH
 #define DISPLAY_NCURSES_HH
 
-#include "config.h"
-
-#include <limits>
-#include <string>
-#include <type_traits>
-
 #include "../content/colours.hh"
-#include "../lua/luamm.hh"
 #include "display-console.hh"
 
 namespace conky {
@@ -44,8 +37,6 @@ class display_output_ncurses : public display_output_console {
 
   virtual ~display_output_ncurses() {}
 
-  // check if available and enabled in settings
-  virtual bool detect();
   // connect to DISPLAY and other stuff
   virtual bool initialize();
   virtual bool shutdown();
@@ -69,6 +60,9 @@ class display_output_ncurses : public display_output_console {
 
   // ncurses-specific
 };
+
+bool ncurses_prepare_reload();
+void ncurses_cancel_reload();
 
 }  // namespace conky
 
