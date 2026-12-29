@@ -2,7 +2,7 @@
  *
  * Conky, a system monitor, based on torsmo
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (C) 2018 François Revol et al.
  *
@@ -41,8 +41,6 @@ class display_output_file : public display_output_base {
 
   virtual ~display_output_file() {}
 
-  // check if available and enabled in settings
-  virtual bool detect();
   // connect to DISPLAY and other stuff
   virtual bool initialize();
   virtual bool shutdown();

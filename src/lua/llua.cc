@@ -3,7 +3,7 @@
  * Conky, a system monitor, based on torsmo
  *
  * Copyright (c) 2009 Toni Spets
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -22,8 +22,11 @@
  */
 #include "config.h"
 
+#include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <sstream>
 #if defined(BUILD_LUA_CAIRO) || defined(BUILD_WAYLAND)
 #include <cairo.h>
@@ -32,7 +35,9 @@
 #include "../conky.h"
 #include "../geometry.h"
 #include "../logging.h"
+#include "../output/display-http.hh"
 #include "../output/display-output.hh"
+#include "../output/output-setting.hh"
 #include "build.h"
 #include "llua.h"
 
@@ -41,7 +46,6 @@
 
 #ifdef BUILD_X11
 #include "../output/x11.h"
-#include "x11-settings.h"
 #endif /* BUILD_X11 */
 
 #ifdef BUILD_MOUSE_EVENTS
@@ -70,47 +74,127 @@ static int llua_block_notify = 0;
 static void llua_load(const char *script);
 
 lua_State *lua_L = nullptr;
+static std::recursive_mutex lua_call_mutex;
+
+std::unique_lock<std::recursive_mutex> llua_lock_runtime() {
+  return std::unique_lock(lua_call_mutex);
+}
 
 namespace {
+// Keep the existing legacy space delimiter unless a semicolon is present.
+template <typename Callback>
+void for_each_lua_script(std::string files, Callback callback) {
+  const char delimiter = files.find(';') != std::string::npos ? ';' : ' ';
+  for (char &ch : files) {
+    if (ch == delimiter) { ch = '\0'; }
+  }
+
+  const char *end = files.data() + files.size();
+  for (const char *script = files.c_str(); script < end;
+       script += strlen(script) + 1) {
+    if (*script != '\0') { callback(script); }
+  }
+}
+
+std::filesystem::path xdg_script_directory() {
+  return to_real_path(XDG_CONFIG_FILE, false).parent_path();
+}
+
+bool file_exists(const std::filesystem::path &path) {
+  struct stat info{};
+  return stat(path.c_str(), &info) == 0;
+}
+
+std::string script_package_path(std::string package_path) {
+  std::string prefix;
+  const auto xdg = xdg_script_directory();
+  const auto config = current_config.parent_path();
+  if (file_exists(xdg)) { prefix += (xdg / "?.lua").string() + ';'; }
+  if (config != xdg && file_exists(config)) {
+    prefix += (config / "?.lua").string() + ';';
+  }
+  return prefix + package_path;
+}
+
+std::optional<std::filesystem::path> resolve_lua_script(
+    const char *script, const std::string &package_path) {
+  // Resolution is also used by the syntax validator, so path expansion must
+  // not execute shell commands.
+  auto path = to_real_path(script, false);
+  if (file_exists(path)) { return path; }
+
+  const std::filesystem::path script_path(script);
+  if (!script_path.is_absolute()) {
+    path = to_real_path((xdg_script_directory() / script_path).string(), false);
+    if (file_exists(path)) { return path; }
+  }
+
+  std::istringstream templates(package_path);
+  for (std::string pattern; std::getline(templates, pattern, ';');) {
+    // lua_load accepts full filenames. Strip a template's .lua suffix,
+    // while preserving templates such as ?/init.lua.
+    if (auto suffix = pattern.find("?.lua"); suffix != std::string::npos) {
+      pattern.replace(suffix, 5, "?");
+    }
+    const auto placeholder = pattern.find('?');
+    if (placeholder == std::string::npos) { continue; }
+    pattern.replace(placeholder, 1, script);
+    path = to_real_path(pattern, false);
+    if (file_exists(path)) { return path; }
+  }
+  return std::nullopt;
+}
+
+void validate_lua_scripts(const std::string &files) {
+  if (files.empty()) { return; }
+
+  // The config VM can change its package.path, but scripts run in a freshly
+  // initialized scripting VM on startup/reload. Use the same default paths.
+  lua::state scripts;
+  scripts.getglobal("package");
+  scripts.rawgetfield(-1, "path");
+  const auto package_path = script_package_path(scripts.tostring(-1));
+  scripts.pop(2);
+
+  for_each_lua_script(files, [&](const char *script) {
+    const auto path = resolve_lua_script(script, package_path);
+    if (!path) {
+      throw conky::error(
+          fmt::format("lua_load '{}': script not found", script));
+    }
+    try {
+      scripts.loadfile(path->c_str());
+      scripts.pop();
+    } catch (const lua::exception &error) {
+      throw conky::error(
+          fmt::format("lua_load '{}': {}", script, error.what()));
+    }
+  });
+}
+
 class lua_load_setting : public conky::simple_config_setting<std::string> {
   using Base = conky::simple_config_setting<std::string>;
 
  protected:
+  bool valid(lua::state &l, int index) override {
+    if (!Base::valid(l, index)) { return false; }
+    if (!l.isnil(index)) { validate_lua_scripts(l.tostring(index)); }
+    return true;
+  }
+
   void lua_setter(lua::state &l, bool init) override {
     lua::stack_sentry s(l, -2);
 
     Base::lua_setter(l, init);
 
-    if (init) {
-      std::string files = do_convert(l, -1).first;
-
-      // Split file names into separate `\0` strings
-      if (files.find(';') != std::string::npos) {
-        for (auto &ch : files) {
-          if (ch == ';') { ch = '\0'; }
-        }
-      } else {
-        // TODO: Remove space-delimited file name handling in 3 years (2028.)
-        for (auto &ch : files) {
-          if (ch == ' ') { ch = '\0'; }
-        }
-      }
-
-      const char *start = files.c_str();
-      const char *end = start + files.size();
-      while (start < end) {
-        if (*start != '\0') {  // Skip empty strings
-          llua_load(start);
-        }
-        start += strlen(start) + 1;
-      }
-    }
+    if (init) { for_each_lua_script(do_convert(l, -1).first, llua_load); }
 
     ++s;
   }
 
   void cleanup(lua::state &l) override {
     lua::stack_sentry s(l, -1);
+    std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
 
 #ifdef HAVE_SYS_INOTIFY_H
     llua_rm_notifies();
@@ -136,8 +220,11 @@ conky::simple_config_setting<std::string> lua_draw_hook_pre("lua_draw_hook_pre",
                                                             true);
 conky::simple_config_setting<std::string> lua_draw_hook_post(
     "lua_draw_hook_post", std::string(), true);
+#endif /* BUILD_GUI */
 
-#endif
+conky::simple_config_setting<std::string> lua_http_response_hook(
+    "lua_http_response_hook", std::string(), true);
+
 }  // namespace
 
 static int llua_conky_parse(lua_State *L) {
@@ -195,7 +282,13 @@ static int llua_conky_surface(lua_State *L) {
 }
 
 void llua_init() {
+  std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
   std::string libs(PACKAGE_LIBDIR "/lib?.so;");
+  // AppImages mount at a different path from the build-time install prefix.
+  if (const char *appdir = std::getenv("APPDIR");
+      appdir != nullptr && *appdir != '\0') {
+    libs = std::string(appdir) + "/usr/lib/conky/lib?.so;" + libs;
+  }
   std::string old_path, new_path;
   if (lua_L != nullptr) { return; }
   lua_L = luaL_newstate();
@@ -213,38 +306,12 @@ void llua_init() {
   lua_setfield(lua_L, -3, "cpath");  // stack: package.cpath, package
   lua_pop(lua_L, 1);                 // stack: package
 
-  /* Add config file and XDG paths to package.path so scripts can load other
-   * scripts from relative paths */
-  {
-    struct stat file_stat{};
-
-    std::string path_ext;
-
-    // add XDG directory to lua path
-    auto xdg_path =
-        std::filesystem::path(to_real_path(XDG_CONFIG_FILE)).parent_path();
-    if (stat(xdg_path.c_str(), &file_stat) == 0) {
-      path_ext.append(xdg_path);
-      path_ext.append("/?.lua");
-      path_ext.push_back(';');
-    }
-
-    auto parent_path = current_config.parent_path();
-    if (xdg_path != parent_path && stat(parent_path.c_str(), &file_stat) == 0) {
-      path_ext.append(parent_path);
-      path_ext.append("/?.lua");
-      path_ext.push_back(';');
-    }
-
-    lua_getfield(lua_L, -1, "path");  // stack: package.path, package
-    old_path = std::string(lua_tostring(lua_L, -1));
-    new_path = path_ext + old_path;
-
-    lua_pushstring(lua_L,
-                   new_path.c_str());  // stack: new_path, package.path, package
-    lua_setfield(lua_L, -3, "path");   // stack: package.path, package
-    lua_pop(lua_L, 1);                 // stack: package
-  }
+  // Let scripts require modules from the XDG directory and config directory.
+  lua_getfield(lua_L, -1, "path");
+  new_path = script_package_path(lua_tostring(lua_L, -1));
+  lua_pop(lua_L, 1);
+  lua_pushstring(lua_L, new_path.c_str());
+  lua_setfield(lua_L, -2, "path");
   lua_pop(lua_L, 1);  // stack is empty
 
   lua_pushstring(lua_L, PACKAGE_NAME " " VERSION " compiled for " BUILD_ARCH);
@@ -278,78 +345,31 @@ void llua_init() {
 #endif /* BUILD_X11 */
 }
 
-inline bool file_exists(const char *path) {
-  struct stat buffer;
-  return (stat(path, &buffer) == 0);
-}
-
 void llua_load(const char *script) {
-  int error;
+  std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
+  std::string package_path;
+  lua_getglobal(lua_L, "package");
+  if (lua_istable(lua_L, -1)) {
+    lua_pushliteral(lua_L, "path");
+    lua_rawget(lua_L, -2);
+    if (const char *path = lua_tostring(lua_L, -1)) { package_path = path; }
+    lua_pop(lua_L, 1);
+  }
+  lua_pop(lua_L, 1);
 
-  std::filesystem::path path;
-  std::filesystem::path script_path(script);
-
-  path = to_real_path(script);  // handles ~/some/path.lua
-  if (!file_exists(path.c_str())) {
-    if (!script_path.is_absolute()) {
-      auto cfg_path = std::filesystem::path(to_real_path(XDG_CONFIG_FILE));
-      auto cfg_dir = cfg_path.parent_path();
-
-      // prepend the config directory to the script path
-      auto full = cfg_dir / script_path;
-      path = to_real_path(full.c_str());
-    } else {
-      // Already an absolute path
-      path = to_real_path(script);
-    }
+  const auto path = resolve_lua_script(script, package_path);
+  if (!path) {
+    LOG_ERROR("lua script '{}' not found", script);
+    return;
   }
 
-  if (!file_exists(path.c_str())) {
-    bool found_alternative = false;
-
-    // Try resolving file name by using files in lua path:
-    lua_getglobal(lua_L, "package");  // stack: package
-    lua_getfield(lua_L, -1, "path");  // stack: package.path, package
-    auto lua_path = lua_tostring(lua_L, -1);
-    lua_pop(lua_L, 2);  // stack is empty
-
-    std::stringstream path_stream(lua_path);
-    std::string current;
-    while (std::getline(path_stream, current, ';')) {
-      // lua_load conky variable accepts full file names, so replace "?.lua"
-      // with "?" to ensure file names don't get the unexpected .lua suffix; but
-      // modules with init.lua will still work.
-      size_t substitute_pos = current.find("?.lua");
-      if (substitute_pos != std::string::npos) {
-        current.replace(substitute_pos, 5, "?");
-      }
-
-      substitute_pos = current.find('?');
-      if (substitute_pos == std::string::npos) { continue; }
-      current.replace(substitute_pos, 1, script);
-      path = to_real_path(current);
-
-      if (file_exists(path.c_str())) {
-        found_alternative = true;
-        break;
-      }
-    }
-
-    if (!found_alternative) {
-      LOG_ERROR("lua script '{}' not found", script);
-      // return without initializing lua_L because other parts of the code rely
-      // on it being null if the script is not loaded
-      return;
-    }
-  }
-
-  error = luaL_dofile(lua_L, path.c_str());
+  const int error = luaL_dofile(lua_L, path->c_str());
   if (error != 0) {
-    LOG_ERROR("lua load error in '{}': {}", path, lua_tostring(lua_L, -1));
+    LOG_ERROR("lua load error in '{}': {}", *path, lua_tostring(lua_L, -1));
     lua_pop(lua_L, 1);
 #ifdef HAVE_SYS_INOTIFY_H
   } else if (!llua_block_notify && inotify_fd != -1) {
-    llua_append_notify(path.c_str());
+    llua_append_notify(path->c_str());
 #endif /* HAVE_SYS_INOTIFY_H */
   }
 }
@@ -393,9 +413,14 @@ static const char *tokenize(const char *str, size_t *len) {
    llua_do_call does a flexible call to any Lua function
 string: <function> [par1] [par2...]
 retc: the number of return values expected
+
+   Returns the resolved function name, or an empty string if the call could
+   not be made. Returned by value: user Lua may re-enter here (e.g. via
+   conky_parse) before the caller logs the name, so no shared buffer.
  */
-static char *llua_do_call(const char *string, int retc) {
-  static char func[64];
+static std::string llua_do_call(const char *string, int retc) {
+  if (lua_L == nullptr) { return std::string(); }
+  char func[64];
   int argc = 0;
 
   size_t len = 0;
@@ -403,7 +428,7 @@ static char *llua_do_call(const char *string, int retc) {
   const char *ptr = tokenize(string, &len);
 
   /* proceed only if the function name is present */
-  if (len == 0U) { return nullptr; }
+  if (len == 0U) { return std::string(); }
 
   /* call only conky_ prefixed functions */
   if (strncmp(ptr, LUAPREFIX, strlen(LUAPREFIX)) != 0) {
@@ -425,48 +450,25 @@ static char *llua_do_call(const char *string, int retc) {
   if (lua_pcall(lua_L, argc, retc, 0) != 0) {
     LOG_ERROR("lua function '{}' execution failed: {}", func,
               lua_tostring(lua_L, -1));
-    lua_pop(lua_L, -1);
-    return nullptr;
+    lua_pop(lua_L, 1);
+    return std::string();
   }
 
   return func;
 }
 
-#if 0
-/*
- * same as llua_do_call() except passes everything after func as one arg.
- */
-static char *llua_do_read_call(const char *function, const char *arg, int retc)
-{
-	static char func[64];
-	snprintf(func, 64, "conky_%s", function);
-
-	/* push the function name to stack */
-	lua_getglobal(lua_L, func);
-
-	/* push function parameter to the stack */
-	lua_pushstring(lua_L, arg);
-
-	if (lua_pcall(lua_L, 1, retc, 0) != 0) {
-		LOG_ERROR("lua function '{}' execution failed: {}", func, lua_tostring(lua_L, -1));
-		lua_pop(lua_L, -1);
-		return nullptr;
-	}
-
-	return func;
-}
-#endif
-
 /* call a function with args, and return a string from it (must be free'd) */
 static char *llua_getstring(const char *args) {
-  char *func;
+  std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
+  std::string func;
   char *ret = nullptr;
 
   func = llua_do_call(args, 1);
-  if (func != nullptr) {
+  if (!func.empty()) {
     if (lua_isstring(lua_L, -1) == 0) {
       LOG_WARNING("lua function '{}' did not return a string, result discarded",
                   func);
+      lua_pop(lua_L, 1);
     } else {
       ret = strdup(lua_tostring(lua_L, -1));
       lua_pop(lua_L, 1);
@@ -476,38 +478,72 @@ static char *llua_getstring(const char *args) {
   return ret;
 }
 
-#if 0
-/* call a function with args, and return a string from it (must be free'd) */
-static char *llua_getstring_read(const char *function, const char *arg)
-{
-	char *func;
-	char *ret = nullptr;
+/* call the configured http response hook; returns the response table's
+ * contents if it returned one, nullopt otherwise */
+std::optional<conky::http_response> llua_http_response_hook() {
+  std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
+  if (!state || !lua_L) { return std::nullopt; }
+  if (lua_http_response_hook.get(*state).empty()) { return std::nullopt; }
 
-	if(!lua_L) return nullptr;
+  std::string func =
+      llua_do_call(lua_http_response_hook.get(*state).c_str(), 1);
+  if (func.empty()) { return std::nullopt; }
+  if (lua_istable(lua_L, -1) == 0) {
+    LOG_WARNING("lua function '{}' did not return a table, result discarded",
+                func);
+    lua_pop(lua_L, 1);
+    return std::nullopt;
+  }
+  conky::http_response response;
 
-	func = llua_do_read_call(function, arg, 1);
-	if (func) {
-		if(!lua_isstring(lua_L, -1)) {
-			LOG_WARNING("lua function '{}' did not return a string, result discarded", func);
-		} else {
-			ret = strdup(lua_tostring(lua_L, -1));
-			lua_pop(lua_L, 1);
-		}
-	}
+  lua_getfield(lua_L, -1, "body");
+  if (lua_isstring(lua_L, -1) != 0) {
+    response.body = lua_tostring(lua_L, -1);
+  } else {
+    LOG_WARNING("lua function '{}' table missing string 'body' field", func);
+  }
+  lua_pop(lua_L, 1);
 
-	return ret;
+  lua_getfield(lua_L, -1, "status");
+  if (lua_isnumber(lua_L, -1) != 0) {
+    double status = lua_tonumber(lua_L, -1);
+    if (std::isfinite(status) && status >= 100 && status <= 599) {
+      response.status = static_cast<int>(status);
+    } else {
+      LOG_WARNING(
+          "lua function '{}' returned invalid status {}, using default {}",
+          func, status, response.status);
+    }
+  }
+  lua_pop(lua_L, 1);
+
+  lua_getfield(lua_L, -1, "headers");
+  if (lua_istable(lua_L, -1) != 0) {
+    lua_pushnil(lua_L);
+    while (lua_next(lua_L, -2) != 0) {
+      if (lua_type(lua_L, -2) == LUA_TSTRING && lua_isstring(lua_L, -1) != 0) {
+        response.headers.emplace_back(lua_tostring(lua_L, -2),
+                                      lua_tostring(lua_L, -1));
+      }
+      lua_pop(lua_L, 1);
+    }
+  }
+  lua_pop(lua_L, 1);  // pop headers field
+
+  lua_pop(lua_L, 1);  // pop the response table
+  return response;
 }
-#endif
 
 /* call a function with args, and put the result in ret */
 static int llua_getnumber(const char *args, double *ret) {
-  char *func;
+  std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
 
-  func = llua_do_call(args, 1);
-  if (func != nullptr) {
+  std::string func = llua_do_call(args, 1);
+  if (!func.empty()) {
     if (lua_isnumber(lua_L, -1) == 0) {
       LOG_WARNING("lua function '{}' did not return a number, result discarded",
                   func);
+      lua_pop(lua_L, 1);
     } else {
       *ret = lua_tonumber(lua_L, -1);
       lua_pop(lua_L, 1);
@@ -529,7 +565,7 @@ static struct _lua_notify_s *llua_notify_list_do_alloc(const char *name) {
   struct _lua_notify_s *ret =
       (struct _lua_notify_s *)malloc(sizeof(struct _lua_notify_s));
   memset(ret, 0, sizeof(struct _lua_notify_s));
-  strncpy(ret->name, name, DEFAULT_TEXT_BUFFER_SIZE);
+  snprintf(ret->name, sizeof(ret->name), "%s", name);
   return ret;
 }
 
@@ -590,28 +626,34 @@ void llua_inotify_query(int wd, int mask) {
 }
 #endif /* HAVE_SYS_INOTIFY_H */
 
+// Caller must hold lua_call_mutex: these push onto the table the caller just
+// created on top of the stack.
 void llua_set_number(const char *key, double value) {
   lua_pushnumber(lua_L, value);
   lua_setfield(lua_L, -2, key);
 }
 
 void llua_startup_hook() {
+  std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
   if (lua_startup_hook.get(*state).empty()) { return; }
   llua_do_call(lua_startup_hook.get(*state).c_str(), 0);
 }
 
 void llua_shutdown_hook() {
+  std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
   if (lua_shutdown_hook.get(*state).empty()) { return; }
   llua_do_call(lua_shutdown_hook.get(*state).c_str(), 0);
 }
 
 #ifdef BUILD_GUI
 void llua_draw_pre_hook() {
+  std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
   if (lua_draw_hook_pre.get(*state).empty()) { return; }
   llua_do_call(lua_draw_hook_pre.get(*state).c_str(), 0);
 }
 
 void llua_draw_post_hook() {
+  std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
   if (lua_draw_hook_post.get(*state).empty()) { return; }
   llua_do_call(lua_draw_hook_post.get(*state).c_str(), 0);
 }
@@ -619,10 +661,11 @@ void llua_draw_post_hook() {
 #ifdef BUILD_MOUSE_EVENTS
 template <typename EventT>
 bool llua_mouse_hook(const EventT &ev) {
+  std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
   if (conky::lua_mouse_hook.get(*state).empty()) { return false; }
   const std::string raw_hook_name = conky::lua_mouse_hook.get(*state);
   std::string hook_name;
-  if (raw_hook_name.rfind("conky_", 0) == 0) {
+  if (raw_hook_name.starts_with("conky_")) {
     hook_name = raw_hook_name;
   } else {
     hook_name = "conky_" + raw_hook_name;
@@ -684,10 +727,11 @@ void llua_set_userdata(const char *key, const char *type, void *value) {
 
 void llua_setup_window_table(conky::vec2i window_size,
                              conky::rect<int> text_rect) {
+  std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
   lua_newtable(lua_L);
 
 #ifdef BUILD_X11
-  if (out_to_x.get(*state)) {
+  if (conky::output_enabled(conky::output_t::X11)) {
     llua_set_userdata("drawable", "Drawable", (void *)&window.drawable);
     llua_set_userdata("visual", "Visual", window.visual);
     llua_set_userdata("display", "Display", display);
@@ -695,7 +739,7 @@ void llua_setup_window_table(conky::vec2i window_size,
 #endif /*BUILD_X11*/
 
 #ifdef BUILD_GUI
-  if (out_to_gui(*state)) {
+  if (conky::output_enabled({conky::output_t::X11, conky::output_t::WAYLAND})) {
     llua_set_number("width", window_size.x());
     llua_set_number("height", window_size.y());
 
@@ -716,6 +760,7 @@ void llua_setup_window_table(conky::vec2i window_size,
 
 void llua_update_window_table(conky::vec2i window_size,
                               conky::rect<int> text_rect) {
+  std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
   lua_getglobal(lua_L, "conky_window");
   if (lua_isnil(lua_L, -1)) {
     /* window table isn't populated yet */
@@ -756,6 +801,7 @@ void llua_update_window_table(conky::vec2i window_size,
 #endif /* BUILD_GUI */
 
 void llua_setup_info(struct information *i, double u_interval) {
+  std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
   lua_newtable(lua_L);
 
   llua_set_number("update_interval", u_interval);
@@ -765,6 +811,7 @@ void llua_setup_info(struct information *i, double u_interval) {
 }
 
 void llua_update_info(struct information *i, double u_interval) {
+  std::lock_guard<std::recursive_mutex> lock(lua_call_mutex);
   lua_getglobal(lua_L, "conky_info");
   if (lua_isnil(lua_L, -1)) {
     /* window table isn't populated yet */

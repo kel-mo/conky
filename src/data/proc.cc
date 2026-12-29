@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *   (see AUTHORS)
  * All rights reserved.
  *
@@ -120,7 +120,8 @@ void pid_readlink(const char *file, char *p, unsigned int p_max_size) {
   std::unique_ptr<char[]> buf(new char[p_max_size]);
 
   memset(buf.get(), 0, p_max_size);
-  if (readlink(file, buf.get(), p_max_size) >= 0) {
+  // readlink() does not add a terminating null byte, so leave room for it
+  if (readlink(file, buf.get(), p_max_size - 1) >= 0) {
     snprintf(p, p_max_size, "%s", buf.get());
   } else {
     LOG_ERROR("can't read '{}'", file);
@@ -193,20 +194,12 @@ void print_pid_cmdline(struct text_object *obj, char *p,
 }
 
 void print_pid_cwd(struct text_object *obj, char *p, unsigned int p_max_size) {
-  std::unique_ptr<char[]> buf(new char[p_max_size]);
-  int bytes_read;
   std::ostringstream pathstream;
   std::unique_ptr<char[]> objbuf(new char[max_user_text.get(*state)]);
 
   generate_text_internal(objbuf.get(), max_user_text.get(*state), *obj->sub);
   pathstream << PROCDIR "/" << objbuf.get() << "/cwd";
-  bytes_read = readlink(pathstream.str().c_str(), buf.get(), p_max_size);
-  if (bytes_read != -1) {
-    buf[bytes_read] = 0;
-    snprintf(p, p_max_size, "%s", buf.get());
-  } else {
-    LOG_ERROR("can't read '{}'", pathstream.str().c_str());
-  }
+  pid_readlink(pathstream.str().c_str(), p, p_max_size);
 }
 
 void print_pid_environ(struct text_object *obj, char *p,
@@ -276,7 +269,8 @@ void print_pid_environ_list(struct text_object *obj, char *p,
       free(buf2);
       i = strlen(buf) + 1;
     }
-    buf[i - 1] = 0;
+    // the environment is empty for kernel threads, among others
+    if (i > 0) { buf[i - 1] = 0; }
     snprintf(p, p_max_size, "%s", buf);
     free(buf);
   }
@@ -833,7 +827,7 @@ void print_pid_Xid(struct text_object *obj, char *p, int p_max_size,
           break;
       }
       errorstring.append(" in '{}'");
-      LOG_ERROR(errorstring.c_str(), pathstream.str().c_str());
+      LOG_ERROR(fmt::runtime(errorstring), pathstream.str().c_str());
     }
     free(buf);
   }
@@ -893,7 +887,7 @@ void internal_print_pid_vm(struct text_object *obj, char *p, int p_max_size,
       if (end != nullptr) { *(end) = 0; }
       snprintf(p, p_max_size, "%s", begin);
     } else {
-      LOG_ERROR(errorstring, pathstream.str().c_str());
+      LOG_ERROR(fmt::runtime(errorstring), pathstream.str().c_str());
     }
     free(buf);
   }
@@ -903,64 +897,64 @@ void print_pid_vmpeak(struct text_object *obj, char *p,
                       unsigned int p_max_size) {
   internal_print_pid_vm(
       obj, p, p_max_size, "VmPeak:\t",
-      "Can't find the process peak virtual memory size in '%s'");
+      "Can't find the process peak virtual memory size in '{}'");
 }
 
 void print_pid_vmsize(struct text_object *obj, char *p,
                       unsigned int p_max_size) {
   internal_print_pid_vm(obj, p, p_max_size, "VmSize:\t",
-                        "Can't find the process virtual memory size in '%s'");
+                        "Can't find the process virtual memory size in '{}'");
 }
 
 void print_pid_vmlck(struct text_object *obj, char *p,
                      unsigned int p_max_size) {
   internal_print_pid_vm(obj, p, p_max_size, "VmLck:\t",
-                        "Can't find the process locked memory size in '%s'");
+                        "Can't find the process locked memory size in '{}'");
 }
 
 void print_pid_vmhwm(struct text_object *obj, char *p,
                      unsigned int p_max_size) {
   internal_print_pid_vm(
       obj, p, p_max_size, "VmHWM:\t",
-      "Can't find the process peak resident set size in '%s'");
+      "Can't find the process peak resident set size in '{}'");
 }
 
 void print_pid_vmrss(struct text_object *obj, char *p,
                      unsigned int p_max_size) {
   internal_print_pid_vm(obj, p, p_max_size, "VmRSS:\t",
-                        "Can't find the process resident set size in '%s'");
+                        "Can't find the process resident set size in '{}'");
 }
 
 void print_pid_vmdata(struct text_object *obj, char *p,
                       unsigned int p_max_size) {
   internal_print_pid_vm(obj, p, p_max_size, "VmData:\t",
-                        "Can't find the process data segment size in '%s'");
+                        "Can't find the process data segment size in '{}'");
 }
 
 void print_pid_vmstk(struct text_object *obj, char *p,
                      unsigned int p_max_size) {
   internal_print_pid_vm(obj, p, p_max_size, "VmStk:\t",
-                        "Can't find the process stack segment size in '%s'");
+                        "Can't find the process stack segment size in '{}'");
 }
 
 void print_pid_vmexe(struct text_object *obj, char *p,
                      unsigned int p_max_size) {
   internal_print_pid_vm(obj, p, p_max_size, "VmExe:\t",
-                        "Can't find the process text segment size in '%s'");
+                        "Can't find the process text segment size in '{}'");
 }
 
 void print_pid_vmlib(struct text_object *obj, char *p,
                      unsigned int p_max_size) {
   internal_print_pid_vm(
       obj, p, p_max_size, "VmLib:\t",
-      "Can't find the process shared library code size in '%s'");
+      "Can't find the process shared library code size in '{}'");
 }
 
 void print_pid_vmpte(struct text_object *obj, char *p,
                      unsigned int p_max_size) {
   internal_print_pid_vm(
       obj, p, p_max_size, "VmPTE:\t",
-      "Can't find the process page table entries size in '%s'");
+      "Can't find the process page table entries size in '{}'");
 }
 
 #define READ_ENTRY "read_bytes: "

@@ -2,9 +2,9 @@
  *
  * Conky, a system monitor, based on torsmo
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <cstddef>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -62,13 +63,29 @@ void get_cpu_count(void);
 double get_time(void);
 double get_realtime(void);
 
+std::size_t scan_cpu_index(const char *str);
+
 /// @brief Handles environment variable expansion in paths and canonicalization.
+/// Pass false to disallow shell command substitution during expansion.
 ///
 /// Examples:
 /// - `~/conky` -> `/home/conky_user/conky`
 /// - `$HOME/conky` -> `/home/conky_user/conky`
 /// - `$HOME/a/b/../c/../../conky` -> `/home/conky_user/conky`
-std::filesystem::path to_real_path(const std::string &source);
+std::filesystem::path to_real_path(const std::string &source,
+                                   bool allow_commands = true);
+
+// Paths to resources shipped with a config. Try primary with the existing
+// loader first; only ask for the config-relative candidate if that fails.
+struct config_resource_path {
+  std::filesystem::path primary;
+  std::filesystem::path relative;
+
+  std::filesystem::path fallback_if_missing() const;
+};
+
+config_resource_path resolve_config_resource(const std::string &source,
+                                             bool allow_commands = true);
 FILE *open_file(const char *file, int *reported);
 int open_fifo(const char *file, int *reported);
 
@@ -122,7 +139,18 @@ double loadgraphval(struct text_object *);
 uint8_t cpu_percentage(struct text_object *);
 double cpu_barval(struct text_object *);
 
+enum class memory_metric {
+  used,
+  buffered,
+  easyfree,
+  legacy,
+  free,
+  dirty,
+  available,
+};
+
 void print_mem(struct text_object *, char *, unsigned int);
+void print_mem_si(struct text_object *, char *, unsigned int);
 void print_memwithbuffers(struct text_object *, char *, unsigned int);
 void print_memeasyfree(struct text_object *, char *, unsigned int);
 void print_legacymem(struct text_object *, char *, unsigned int);
@@ -202,8 +230,6 @@ int updatenr_iftest(struct text_object *);
 
 #ifdef BUILD_CURL
 void print_github(struct text_object *, char *, unsigned int);
-void print_stock(struct text_object *, char *, unsigned int);
-void free_stock(struct text_object *);
 std::string github_notifications_url();
 std::string github_authorization_header(const std::string &token);
 #endif /* BUILD_CURL */

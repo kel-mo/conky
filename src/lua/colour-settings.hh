@@ -2,9 +2,9 @@
  *
  * Conky, a system monitor, based on torsmo
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -23,8 +23,8 @@
  */
 #pragma once
 
+#include <cstddef>
 #include "../content/colours.hh"
-#include "config.h"
 #include "setting.hh"
 
 namespace priv {
@@ -43,7 +43,7 @@ class colour_setting
   typedef conky::simple_config_setting<Colour, colour_traits> Base;
 
  protected:
-  virtual void lua_setter(lua::state &l, bool init);
+  void lua_setter(lua::state &l, bool init) override;
 
  public:
   colour_setting(const std::string &name_, unsigned long default_value_ = 0)
@@ -51,7 +51,7 @@ class colour_setting
 };
 }  // namespace priv
 
-#define COLORS_CUSTOM 10
+const std::size_t COLORS_CUSTOM = 10;
 
 extern priv::colour_setting color[COLORS_CUSTOM];
 extern priv::colour_setting default_color;

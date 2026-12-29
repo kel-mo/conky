@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -37,6 +37,8 @@
 void init_pulseaudio(struct text_object *obj);
 void free_pulseaudio(struct text_object *obj);
 uint8_t puau_vol(struct text_object *);  // preserve pa_* for libpulse
+void print_puau_source_volume(struct text_object *obj, char *p,
+                              unsigned int p_max_size);
 void print_puau_sink_description(struct text_object *obj, char *p,
                                  unsigned int p_max_size);
 void print_puau_sink_active_port_name(struct text_object *obj, char *p,
@@ -58,20 +60,28 @@ struct pulseaudio_default_results {
   std::string sink_description;
   std::string sink_active_port_name;
   std::string sink_active_port_description;
-  uint32_t sink_card;
+  uint32_t sink_card = PA_INVALID_INDEX;
   int sink_mute;
-  uint32_t sink_index;
+  uint32_t sink_index = PA_INVALID_INDEX;
   unsigned int sink_volume;  // percentage
+
+  void set_default_sink(const char *name);
+  // Returns true when the caller should query the new card.
+  bool update_sink_info(const pa_sink_info &info);
+  void update_card_info(const pa_card_info &info);
 
   // default source
   std::string source_name;
-  pa_source_state source_state;
+  pa_source_state source_state = PA_SOURCE_SUSPENDED;
   int source_mute;
+  unsigned int source_volume;  // percentage, independent of mute
+
+  void set_default_source(const char *name);
+  void update_source_info(const pa_source_info &info);
 
   // default card
   std::string card_active_profile_description;
   std::string card_name;
-  uint32_t card_index;
 };
 
 enum pulseaudio_state {
@@ -94,9 +104,7 @@ class pulseaudio_c {
         context(nullptr),
         cstate(PULSE_CONTEXT_INITIALIZING),
         ninits(0),
-        result({std::string(), std::string(), std::string(), std::string(), 0,
-                0, 0, 0, std::string(), PA_SOURCE_SUSPENDED, 0, std::string(),
-                std::string(), 0}) {};
+        result{} {};
 };
 
 #endif /* _PULSEAUDIO_H */

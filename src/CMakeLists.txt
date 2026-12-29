@@ -1,9 +1,9 @@
 #
 # Conky, a system monitor, based on torsmo
 #
-# Please see COPYING for details
+# Please see LICENSE.md and LICENSE.BSD for details
 #
-# Copyright (c) 2005-2024 Brenden Matthews, et. al. (see AUTHORS) All rights
+# Copyright (c) 2005-2027 Brenden Matthews, et. al. (see AUTHORS) All rights
 # reserved.
 #
 # This program is free software: you can redistribute it and/or modify it under
@@ -64,6 +64,7 @@ conky_append_include_dirs(conky_target_includes
   ${XNVCtrl_INCLUDE_PATH}
   ${IMLIB2_INCLUDE_DIRS}
   ${SYSTEMD_INCLUDE_DIRS}
+  ${SYSTEMD_LOGIN_INCLUDE_DIRS}
   ${PULSEAUDIO_INCLUDE_DIRS}
   ${CURL_INCLUDE_DIRS}
   ${GLIB_INCLUDE_DIRS}
@@ -120,10 +121,15 @@ set(conky_sources
   conky.h
   core.cc
   core.h
+  system-details.cc
+  system-details.hh
   data/hardware/cpu.cc
   data/hardware/cpu.h
   data/hardware/diskio.cc
   data/hardware/diskio.h
+  data/hardware/hwmon-devices.cc
+  data/hardware/hwmon-devices.hh
+  data/hardware/nvidia-selector.hh
   data/entropy.cc
   data/entropy.h
   data/exec.cc
@@ -172,6 +178,8 @@ set(conky_sources
   data/data-source.hh
   output/display-output.cc
   output/display-output.hh
+  output/output-setting.cc
+  output/output-setting.hh
   output/display-console.cc
   output/display-console.hh
   output/display-file.cc
@@ -345,7 +353,6 @@ if(BUILD_X11)
   set(x11
     output/display-x11.cc
     output/display-x11.hh
-    lua/x11-settings.cc
     lua/x11-settings.h
     output/x11-color.cc
     output/x11.cc
@@ -368,7 +375,6 @@ endif(BUILD_GUI)
 if(BUILD_WAYLAND)
   set(wl_sources
     output/wl.cc
-    output/wl.h
     output/wl-shell.cc
     output/wl-shell.h
     output/display-wayland.cc
@@ -433,6 +439,7 @@ if(BUILD_WAYLAND)
   endmacro()
   
   add_protocol(xdg-shell)
+  add_protocol(xdg-output v1)
   add_protocol(wlr-layer-shell v1)
   add_protocol(viewporter)
   # fractional-scale-v1 is vendored in wl_protocols/ (found first), so the build
@@ -502,8 +509,6 @@ endif(BUILD_ICONV)
 
 if(BUILD_NCURSES)
   set(ncurses_srcs
-    output/nc.cc
-    output/nc.h
     output/display-ncurses.cc
     output/display-ncurses.hh
   )
@@ -522,7 +527,9 @@ endif(BUILD_INTEL_BACKLIGHT)
 
 if(BUILD_TESTING)
   # Create a library strictly for testing
-  add_library(conky_core ${conky_sources} ${optional_sources})
+  # It's an object library to keep global registries working; otherwise the
+  # linker will ignore unreferenced statics (e.g. outputs)
+  add_library(conky_core OBJECT ${conky_sources} ${optional_sources})
   add_dependencies(conky_core generated_hdr_files)
   target_include_directories(conky_core PUBLIC ${conky_target_includes})
   target_link_libraries(conky_core ${conky_libs})
@@ -530,10 +537,6 @@ if(BUILD_TESTING)
   add_dependencies(conky generated_hdr_files)
   target_include_directories(conky PRIVATE ${conky_target_includes})
   target_link_libraries(conky conky_core ${conky_libs})
-  install(TARGETS conky_core
-    RUNTIME DESTINATION bin
-    LIBRARY DESTINATION ${LIB_INSTALL_DIR}
-    ARCHIVE DESTINATION ${LIB_INSTALL_DIR})
 else()
   add_executable(conky main.cc ${conky_sources} ${optional_sources})
   add_dependencies(conky generated_hdr_files)
@@ -541,16 +544,22 @@ else()
   target_link_libraries(conky ${conky_libs})
 endif()
 
+if(BUILD_SHARED_LIBS)
+  # conky_libs install outside the default loader search path; let the binary
+  # find them.
+  set_target_properties(conky PROPERTIES INSTALL_RPATH "${LIB_INSTALL_DIR}")
+endif(BUILD_SHARED_LIBS)
+
 install(TARGETS conky
   RUNTIME DESTINATION bin
-  LIBRARY DESTINATION ${LIB_INSTALL_DIR}
-  ARCHIVE DESTINATION ${LIB_INSTALL_DIR})
+  LIBRARY DESTINATION ${LIB_INSTALL_DIR_REL}
+  ARCHIVE DESTINATION ${LIB_INSTALL_DIR_REL})
 
 if(BUILD_PORT_MONITORS)
   install(TARGETS tcp-portmon
     RUNTIME DESTINATION bin
-    LIBRARY DESTINATION ${LIB_INSTALL_DIR}
-    ARCHIVE DESTINATION ${LIB_INSTALL_DIR})
+    LIBRARY DESTINATION ${LIB_INSTALL_DIR_REL}
+    ARCHIVE DESTINATION ${LIB_INSTALL_DIR_REL})
 endif(BUILD_PORT_MONITORS)
 
 print_target_properties(conky)

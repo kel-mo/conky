@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -32,16 +32,19 @@
 #include <netinet/in.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cerrno>
 #include <cinttypes>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include "../../conky.h"
 #include "../../content/text_object.h"
 #include "../../logging.h"
 
 #ifndef SOCK_CLOEXEC
-#define SOCK_CLOEXEC O_CLOEXEC
+// fcntl() sets the flag on systems without it
+#define SOCK_CLOEXEC 0
 #endif /* SOCK_CLOEXEC */
 
 struct read_tcpip_data {
@@ -57,7 +60,10 @@ void parse_read_tcpip_arg(struct text_object *obj, const char *arg,
       malloc(sizeof(struct read_tcpip_data)));
   memset(rtd, 0, sizeof(struct read_tcpip_data));
 
-  rtd->host = static_cast<char *>(malloc(text_buffer_size.get(*state)));
+  // the host can be as long as the whole argument
+  rtd->host = static_cast<char *>(
+      malloc(std::max(strlen(arg) + 1, sizeof("localhost"))));
+  rtd->host[0] = '\0';
   sscanf(arg, "%s", rtd->host);
   sscanf(arg + strlen(rtd->host), "%u", &(rtd->port));
   if (rtd->port == 0) {
@@ -120,6 +126,7 @@ void print_tcp_ping(struct text_object *obj, char *p, unsigned int p_max_size) {
 
   if (sock != -1) {
     fcntl(sock, F_SETFL, O_NONBLOCK | fcntl(sock, F_GETFL));
+    fcntl(sock, F_SETFD, FD_CLOEXEC);
 
     FD_ZERO(&writefds);
     FD_SET(sock, &writefds);
@@ -161,17 +168,16 @@ void print_read_tcpip(struct text_object *obj, char *p, int p_max_size,
   fd_set readfds;
   struct timeval tv{};
   auto *rtd = static_cast<struct read_tcpip_data *>(obj->data.opaque);
-  struct addrinfo hints{};
+  struct addrinfo hints = {
+      .ai_family = AF_UNSPEC,
+      .ai_socktype = protocol == IPPROTO_TCP ? SOCK_STREAM : SOCK_DGRAM,
+      .ai_protocol = protocol,
+  };
   struct addrinfo *airesult, *rp;
   char portbuf[8];
 
-  if (rtd == nullptr) { return; }
+  if (rtd == nullptr || p_max_size <= 0) { return; }
 
-  memset(&hints, 0, sizeof(struct addrinfo));
-  hints.ai_family = AF_UNSPEC;
-  hints.ai_socktype = protocol == IPPROTO_TCP ? SOCK_STREAM : SOCK_DGRAM;
-  hints.ai_flags = 0;
-  hints.ai_protocol = protocol;
   snprintf(portbuf, 8, "%u", rtd->port);
   if (getaddrinfo(rtd->host, portbuf, &hints, &airesult) != 0) {
     LOG_ERROR("{}: problem resolving the hostname",
@@ -207,7 +213,8 @@ void print_read_tcpip(struct text_object *obj, char *p, int p_max_size,
   tv.tv_sec = 1;
   tv.tv_usec = 0;
   if (select(sock + 1, &readfds, nullptr, nullptr, &tv) > 0) {
-    received = recv(sock, p, p_max_size, 0);
+    // leave room for the terminating null byte
+    received = recv(sock, p, p_max_size - 1, 0);
     if (received != -1) {
       p[received] = 0;
     } else {

@@ -2,7 +2,7 @@
  *
  * Conky, a system monitor, based on torsmo
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (C) 2010 Pavel Labath et al.
  *
@@ -65,6 +65,9 @@ inline size_t callback_base::get_hash(const handle &h) { return h->hash; }
 
 inline bool callback_base::is_equal(const handle &a, const handle &b) {
   if (a->hash != b->hash) { return false; }
+  // Threaded and blocking users must not share a callback: the wait policy is
+  // immutable and determines whether run_all_callbacks waits for its result.
+  if (a->wait != b->wait) { return false; }
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wpotentially-evaluated-expression"
@@ -127,6 +130,12 @@ void callback_base::start_routine() {
 
 callback_base::Callbacks callback_base::callbacks(1, get_hash, is_equal);
 }  // namespace priv
+
+void stop_all_callbacks() {
+  auto &callbacks = priv::callback_base::callbacks;
+  for (const auto &callback : callbacks) { callback->stop(); }
+  callbacks.clear();
+}
 
 void run_all_callbacks() {
   using priv::callback_base;

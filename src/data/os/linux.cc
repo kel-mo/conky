@@ -2,11 +2,11 @@
  *
  * Conky, a system monitor, based on torsmo
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
  * Copyright (c) 2007 Toni Spets
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -38,6 +38,7 @@
 #include "../../content/temphelper.h"
 #include "../../logging.h"
 #include "../hardware/diskio.h"
+#include "../hardware/hwmon-devices.hh"
 #include "../network/net_stat.h"
 #include "../proc.h"
 #ifndef HAVE_CLOCK_GETTIME
@@ -64,10 +65,11 @@
 #endif
 #include <linux/route.h>
 #include <linux/version.h>
-#include <math.h>
 #include <pthread.h>
 #include <atomic>
+#include <cmath>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <string_view>
 
@@ -100,6 +102,8 @@ struct sysfs {
   char devtype[256];
   char type[64];
   float factor, offset;
+  std::string selector;
+  int sensor_index;
 };
 
 /* To be used inside upspeed/f downspeed/f as ${gw_iface} variable */
@@ -121,10 +125,6 @@ static conky::simple_config_setting<bool> top_cpu_separate("top_cpu_separate",
  * the reason for this is to allow for /proc-based distributed monitoring.
  * using a flag in this manner creates less confusing code. */
 static int prefer_proc = 0;
-
-/* To tell 'print_sysfs_sensor' whether to print the temperature
- * in int or float */
-static const char *temp2 = "empty";
 
 void prepare_update(void) {}
 
@@ -400,7 +400,7 @@ int update_gateway_info2(void) {
       for (z = 1; z < iface_len - 1 && strcmpreturn == 1; z++) {
         strcmpreturn = strcmp(iface, interfaces_arr[z]);
       }
-      if (strcmpreturn == 1) {
+      if (strcmpreturn == 1 && x < MAX_NET_INTERFACES) {
         snprintf(interfaces_arr[x++], iface_len, "%s", iface);
       }
     }
@@ -480,7 +480,9 @@ void print_gateway_iface2(struct text_object *obj, char *p,
   }
 
   z = strtol(obj->data.s, (char **)NULL, 10);
-  if ((iface_len - 1) > z) { snprintf(p, p_max_size, "%s", interfaces_arr[z]); }
+  if (z >= 0 && (iface_len - 1) > z) {
+    snprintf(p, p_max_size, "%s", interfaces_arr[z]);
+  }
 }
 
 void print_gateway_ip(struct text_object *obj, char *p,
@@ -1213,7 +1215,7 @@ static int get_first_file_in_a_directory(const char *dir, char *s,
 /*
  * Convert @dev "0" (hwmon number) or "k10temp" (hwmon name) to "hwmon2/device"
  */
-static void get_dev_path(const char *dir, const char *dev, char *out_buf) {
+void get_hwmon_dev_path(const char *dir, const char *dev, char *out_buf) {
   struct dirent **namelist;
   char path[512] = {'\0'};
   char name[512] = {'\0'};
@@ -1223,6 +1225,14 @@ static void get_dev_path(const char *dir, const char *dev, char *out_buf) {
   int i;
   int n;
   int ret;
+
+  if (strchr(dev, '@') != nullptr) {
+    const auto match = conky::hwmon::resolve({dir}, dev);
+    const auto relative =
+        match.empty() ? std::string{} : match.filename().string() + "/device";
+    snprintf(out_buf, 512, "%s", relative.c_str());
+    return;
+  }
 
   /* "0" numbered case */
   ret = sscanf(dev, "%d", &n);
@@ -1302,7 +1312,7 @@ static int open_sysfs_sensor(const char *dir, const char *dev, const char *type,
        * "0" -> "hwmon0/device"
        * "k10temp" -> "hwmon2/device", where hwmon2/name is "k10temp"
        */
-      get_dev_path(dir, dev, buf);
+      get_hwmon_dev_path(dir, dev, buf);
       /* Not found */
       if (buf[0] == '\0') {
         LOG_ERROR("can't parse device \"{}\"", dev);
@@ -1346,6 +1356,9 @@ static int open_sysfs_sensor(const char *dir, const char *dev, const char *type,
   if (strcmp(type, "in") == 0 || strcmp(type, "temp") == 0 ||
       strcmp(type, "tempf") == 0) {
     *divisor = 1;
+  } else if (strcmp(type, "power") == 0) {
+    /* power unit is microwatts */
+    *divisor = 1000000;
   } else {
     *divisor = 0;
   }
@@ -1413,13 +1426,7 @@ static double get_sysfs_info(int *fd, int divisor, char *devtype, char *type) {
     return -15.096 + 1.4893 * (val / 1000.0);
   } */
 
-  /* divide voltage and temperature by 1000 */
-  /* or if any other divisor is given, use that */
-  if (0 == (strcmp(type, "temp2"))) {
-    temp2 = "temp2";
-  } else {
-    temp2 = "empty";
-  }
+  // Divide voltage and temperature by 1000 unless explicitly overridden.
   if (strcmp(type, "tempf") == 0) {
     if (divisor > 1) {
       return ((val / divisor + 40) * 9.0 / 5) - 40;
@@ -1430,7 +1437,7 @@ static double get_sysfs_info(int *fd, int divisor, char *devtype, char *type) {
     }
   } else {
     if (divisor > 1) {
-      return val / divisor;
+      return val / static_cast<double>(divisor);
     } else if (divisor) {
       return val / 1000.0;
     } else {
@@ -1446,12 +1453,46 @@ static double get_sysfs_info(int *fd, int divisor, char *devtype, char *type) {
     offset = 0.0;     \
   }
 
+static bool is_sysfs_sensor_type(const char *type) {
+  return strcmp(type, "fan") == 0 || strcmp(type, "in") == 0 ||
+         strcmp(type, "temp") == 0 || strcmp(type, "temp2") == 0 ||
+         strcmp(type, "tempf") == 0 || strcmp(type, "vol") == 0 ||
+         strcmp(type, "power") == 0;
+}
+
+static std::string_view first_sensor_arg(const char *arg) {
+  arg += strspn(arg, " \t\r\n");
+  return {arg, strcspn(arg, " \t\r\n")};
+}
+
 static void parse_sysfs_sensor(struct text_object *obj, const char *arg,
                                const char *path, const char *type) {
   char buf1[64], buf2[64];
-  float factor, offset;
+  if (arg == nullptr) {
+    obj_be_plain_text(obj, "fail");
+    return;
+  }
+  float factor = 1.0, offset = 0.0;
   int n, found = 0;
-  struct sysfs *sf;
+  const auto first = first_sensor_arg(arg);
+  if (strcmp(type, "hwmon") == 0 && first.find('@') != first.npos) {
+    const char *rest = first.data() + first.size();
+    int fields = sscanf(rest, "%63s %d %f %f", buf2, &n, &factor, &offset);
+    if ((fields != 2 && fields != 4) || !is_sysfs_sensor_type(buf2) ||
+        !std::isfinite(factor) || !std::isfinite(offset)) {
+      obj_be_plain_text(obj, "fail");
+      return;
+    }
+    auto *sf = new sysfs{};
+    sf->fd = -1;
+    strcpy(sf->type, buf2);
+    sf->factor = factor;
+    sf->offset = offset;
+    sf->selector = first;
+    sf->sensor_index = n;
+    obj->data.opaque = sf;
+    return;
+  }
   memset(buf1, 0, 64);
   memset(buf2, 0, 64);
 
@@ -1479,8 +1520,7 @@ static void parse_sysfs_sensor(struct text_object *obj, const char *arg,
   }
   LOG_DEBUG("parsed {} args: '{}' '{}' {} {} {}", type, buf1, buf2, n, factor,
             offset);
-  sf = (struct sysfs *)malloc(sizeof(struct sysfs));
-  memset(sf, 0, sizeof(struct sysfs));
+  auto *sf = new sysfs{};
   sf->fd = open_sysfs_sensor(path, (*buf1) ? buf1 : 0, buf2, n, &sf->arg,
                              sf->devtype);
   strncpy(sf->type, buf2, 63);
@@ -1489,19 +1529,15 @@ static void parse_sysfs_sensor(struct text_object *obj, const char *arg,
   obj->data.opaque = sf;
 }
 
-static bool is_sysfs_sensor_type(const char *type) {
-  return strcmp(type, "fan") == 0 || strcmp(type, "in") == 0 ||
-         strcmp(type, "temp") == 0 || strcmp(type, "temp2") == 0 ||
-         strcmp(type, "tempf") == 0 || strcmp(type, "vol") == 0;
-}
-
 static const char *scan_sysfs_bar(struct text_object *obj, const char *arg) {
-  char maybe_dev[64], maybe_type[64];
-
-  if (arg != nullptr && sscanf(arg, " %63s %63s", maybe_dev, maybe_type) == 2 &&
-      is_sysfs_sensor_type(maybe_type)) {
-    scan_bar(obj, nullptr, 100);
-    return arg;
+  char maybe_type[64];
+  if (arg != nullptr && *arg != '\0') {
+    const auto first = first_sensor_arg(arg);
+    if (sscanf(first.data() + first.size(), "%63s", maybe_type) == 1 &&
+        is_sysfs_sensor_type(maybe_type)) {
+      scan_bar(obj, nullptr, 100);
+      return arg;
+    }
   }
 
   return scan_bar(obj, arg, 100);
@@ -1520,21 +1556,39 @@ PARSER_GENERATOR(i2c, "/sys/bus/i2c/devices/")
 PARSER_GENERATOR(hwmon, "/sys/class/hwmon/")
 PARSER_GENERATOR(platform, "/sys/bus/platform/devices/")
 
+static std::optional<double> sysfs_sensor_value(sysfs &sf) {
+  if (!sf.selector.empty()) {
+    static const conky::hwmon::paths roots;
+    const auto value =
+        conky::hwmon::sample(roots, sf.selector, sf.type, sf.sensor_index);
+    if (!value) return std::nullopt;
+    return *value * sf.factor + sf.offset;
+  }
+  if (sf.fd < 0) return std::nullopt;
+  return get_sysfs_info(&sf.fd, sf.arg, sf.devtype, sf.type) * sf.factor +
+         sf.offset;
+}
+
 void print_sysfs_sensor(struct text_object *obj, char *p,
                         unsigned int p_max_size) {
-  double r;
-  struct sysfs *sf = (struct sysfs *)obj->data.opaque;
+  auto *sf = static_cast<sysfs *>(obj->data.opaque);
 
-  if (!sf || sf->fd < 0) return;
+  if (!sf) return;
+  const auto value = sysfs_sensor_value(*sf);
+  if (!value) {
+    if (!sf->selector.empty()) { snprintf(p, p_max_size, "N/A"); }
+    return;
+  }
+  const auto r = *value;
 
-  r = get_sysfs_info(&sf->fd, sf->arg, sf->devtype, sf->type);
-
-  r = r * sf->factor + sf->offset;
-
-  if (0 == (strcmp(temp2, "temp2"))) {
+  if (strcmp(sf->type, "temp2") == 0) {
     temp_print(p, p_max_size, r, TEMP_CELSIUS, 0);
   } else if (!strncmp(sf->type, "temp", 4)) {
     temp_print(p, p_max_size, r, TEMP_CELSIUS, 1);
+  } else if (!strncmp(sf->type, "power", 5)) {
+    /* power values will always be treated as integers, since a CPU TDP, for
+     * example, can go over 100W */
+    snprintf(p, p_max_size, "%.0f", r);
   } else if (r >= 100.0 || r == 0) {
     snprintf(p, p_max_size, "%d", (int)r);
   } else {
@@ -1543,14 +1597,14 @@ void print_sysfs_sensor(struct text_object *obj, char *p,
 }
 
 double sysfs_sensor_barval(struct text_object *obj) {
-  double r;
-  struct sysfs *sf = (struct sysfs *)obj->data.opaque;
-
-  if (!sf || sf->fd < 0) return 0.0;
-
-  r = get_sysfs_info(&sf->fd, sf->arg, sf->devtype, sf->type);
-
-  r = r * sf->factor + sf->offset;
+  auto *sf = static_cast<sysfs *>(obj->data.opaque);
+  if (!sf) return 0.0;
+  const auto value = sysfs_sensor_value(*sf);
+  if (!value) {
+    return sf->selector.empty() ? 0.0
+                                : std::numeric_limits<double>::quiet_NaN();
+  }
+  const auto r = *value;
 
   if (r < 0.0 || r > 100.0) {
     LOG_WARNING("sysfs bar value {} out of [0, 100]; adjust factor/offset", r);
@@ -1564,7 +1618,8 @@ void free_sysfs_sensor(struct text_object *obj) {
   if (!sf) return;
 
   if (sf->fd >= 0) close(sf->fd);
-  free_and_zero(obj->data.opaque);
+  delete sf;
+  obj->data.opaque = nullptr;
 }
 
 #define CPUFREQ_PREFIX "/sys/devices/system/cpu"
@@ -2851,7 +2906,7 @@ std::optional<std::string> get_kv_field(std::istream &in,
   std::string line;
   while (std::getline(in, line)) {
     // Match "<key>=" at the start of the line.
-    if (line.rfind(key, 0) != 0 || line.size() <= key.size() ||
+    if (!line.starts_with(key) || line.size() <= key.size() ||
         line[key.size()] != '=') {
       continue;
     }

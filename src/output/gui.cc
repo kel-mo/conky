@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -29,80 +29,12 @@
 #include "gui.h"
 #include "../common.h"
 #include "../conky.h"
-#include "../logging.h"
 #include "config.h"
-
-#ifdef BUILD_X11
-#include "../lua/x11-settings.h"
-#endif /* BUILD_X11 */
-
-#ifdef BUILD_WAYLAND
-#include "wl.h"
-#endif /* BUILD_WAYLAND */
-
-// #ifdef BUILD_IMLIB2
-// #include "../conky-imlib2.h"
-// #endif /* BUILD_IMLIB2 */
-#ifndef OWN_WINDOW
-#endif
 
 /* workarea where window / text is aligned (from _NET_WORKAREA on X11) */
 conky::absolute_rect<int> workarea;
 
-/* Window stuff */
-char window_created = 0;
-
-/* local prototypes */
-#ifdef BUILD_X11
-void x11_init_window(lua::state &l, bool own);
-#endif /*BUILD_X11*/
-
 /********************* <SETTINGS> ************************/
-
-bool out_to_gui(lua::state &l) {
-  bool to_gui = false;
-#ifdef BUILD_X11
-  to_gui |= out_to_x.get(l);
-#endif /* BUILD_X11 */
-#ifdef BUILD_WAYLAND
-  to_gui |= out_to_wayland.get(l);
-#endif /* BUILD_WAYLAND */
-  return to_gui;
-}
-
-namespace priv {
-void own_window_setting::lua_setter(lua::state &l, bool init) {
-  lua::stack_sentry s(l, -2);
-
-  Base::lua_setter(l, init);
-
-  if (init) {
-    if (do_convert(l, -1).first) {
-#if !defined(OWN_WINDOW) && !defined(BUILD_WAYLAND)
-      LOG_WARNING(
-          "own_window support disabled at compile time, ignoring setting");
-      l.pop();
-      l.pushboolean(false);
-#endif
-    }
-
-    if (out_to_gui(l)) {
-#ifdef BUILD_X11
-      // X11 window setup only applies when actually drawing to X; a
-      // Wayland-only run in a combined build must not touch the (uninitialized)
-      // X display.
-      if (out_to_x.get(l)) { x11_init_window(l, do_convert(l, -1).first); }
-#endif /*BUILD_X11*/
-    } else {
-      // own_window makes no sense when not drawing to a GUI output
-      l.pop();
-      l.pushboolean(false);
-    }
-  }
-
-  ++s;
-}
-}  // namespace priv
 
 template <>
 conky::lua_traits<alignment>::Map conky::lua_traits<alignment>::map = {
@@ -143,7 +75,7 @@ conky::lua_traits<window_type>::Map conky::lua_traits<window_type>::map = {
 };
 #endif /* OWN_WINDOW || BUILD_WAYLAND */
 
-#ifdef OWN_WINDOW
+#if defined(OWN_WINDOW) || defined(BUILD_WAYLAND)
 template <>
 conky::lua_traits<window_hints>::Map conky::lua_traits<window_hints>::map = {
     {"undecorated", window_hints::UNDECORATED},
@@ -176,7 +108,7 @@ std::pair<uint16_t, bool> window_hints_traits::convert(
   }
   return {ret, true};
 }
-#endif
+#endif /* OWN_WINDOW || BUILD_WAYLAND */
 
 #if defined(OWN_WINDOW) || defined(BUILD_WAYLAND)
 namespace {
@@ -203,6 +135,11 @@ conky::simple_config_setting<alignment> text_alignment("alignment",
                                                        alignment::BOTTOM_LEFT,
                                                        false);
 
+#if defined(BUILD_X11) || defined(BUILD_WAYLAND)
+conky::simple_config_setting<std::string> display_name("display", std::string(),
+                                                       false);
+#endif /* BUILD_X11 || BUILD_WAYLAND */
+
 priv::colour_setting default_shade_color("default_shade_color", black_argb32);
 priv::colour_setting default_outline_color("default_outline_color",
                                            black_argb32);
@@ -228,21 +165,26 @@ conky::simple_config_setting<window_type> own_window_type("own_window_type",
                                                           false);
 #endif /* OWN_WINDOW || BUILD_WAYLAND */
 
-#if defined(OWN_WINDOW) && defined(BUILD_X11)
-conky::simple_config_setting<uint16_t, window_hints_traits> own_window_hints(
-    "own_window_hints", 0, false);
-#endif /* OWN_WINDOW && BUILD_X11 */
+#if defined(BUILD_WAYLAND)
+conky::simple_config_setting<std::string> own_window_namespace(
+    "own_window_namespace", PACKAGE_NAME, false);
+#endif /* BUILD_WAYLAND */
 
 #if defined(OWN_WINDOW) || defined(BUILD_WAYLAND)
-priv::colour_setting background_colour("own_window_colour", 0);
+conky::simple_config_setting<uint16_t, window_hints_traits> own_window_hints(
+    "own_window_hints", 0, false);
+#endif /* OWN_WINDOW || BUILD_WAYLAND */
+
+#if defined(OWN_WINDOW) || defined(BUILD_WAYLAND)
+priv::colour_setting background_colour("own_window_color", 0);
 conky::simple_config_setting<bool> set_transparent = conky::deprecated(
     conky::simple_config_setting<bool>("own_window_transparent", false, false),
-    "Use own_window_colour with alpha instead (e.g. '#00000000').");
+    "Use own_window_color with alpha instead (e.g. '#00000000').");
 
 conky::range_config_setting<int> own_window_argb_value = conky::deprecated(
     conky::range_config_setting<int>("own_window_argb_value", 0, 255, 255,
                                      false),
-    "Use own_window_colour with alpha instead (e.g. '#80000000').");
+    "Use own_window_color with alpha instead (e.g. '#80000000').");
 
 Colour get_background_colour_preference(lua::state &l) {
   // TODO: anything other than background_colour is deprecated.
@@ -255,8 +197,12 @@ Colour get_background_colour_preference(lua::state &l) {
 
   return background;
 }
-#endif /* OWN_WINDOW || BUILD_WAYLAND */
 
-priv::own_window_setting own_window;
+#endif /* OWN_WINDOW || BUILD_WAYLAND */
+#if defined(BUILD_XFT) || defined(BUILD_WAYLAND)
+conky::simple_config_setting<float> text_alpha("text_alpha", 1.0, false);
+#endif /* BUILD_XFT || BUILD_WAYLAND */
+
+conky::simple_config_setting<bool> own_window("own_window", false, false);
 
 /******************** </SETTINGS> ************************/

@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -28,37 +28,12 @@
  */
 
 #include <config.h>
-#include <cstring>
+#include <cstdio>
 
 #include "../conky.h"
-#include "../logging.h"
-#include "wl.h"
+#include "output-setting.hh"
 
 #ifdef BUILD_WAYLAND
-
-namespace priv {
-void out_to_wayland_setting::lua_setter(lua::state &l, bool init) {
-  lua::stack_sentry s(l, -2);
-
-  Base::lua_setter(l, init);
-
-  if (init && do_convert(l, -1).first) { LOG_DEBUG("wayland output enabled"); }
-
-  ++s;
-}
-
-void out_to_wayland_setting::cleanup(lua::state &l) {
-  lua::stack_sentry s(l, -1);
-
-  if (do_convert(l, -1).first) {
-    // deinit
-  }
-
-  l.pop();
-}
-}  // namespace priv
-
-priv::out_to_wayland_setting out_to_wayland;
 
 static const char NOT_IN_WAYLAND[] = "Not running in Wayland";
 
@@ -66,8 +41,8 @@ __attribute__((weak)) void print_monitor(struct text_object *obj, char *p,
                                          unsigned int p_max_size) {
   (void)obj;
 
-  if (!out_to_wayland.get(*state)) {
-    strncpy(p, NOT_IN_WAYLAND, p_max_size);
+  if (!conky::output_enabled(conky::output_t::WAYLAND)) {
+    snprintf(p, p_max_size, "%s", NOT_IN_WAYLAND);
     return;
   }
   snprintf(p, p_max_size, "%d", -1);
@@ -78,8 +53,8 @@ __attribute__((weak)) void print_monitor_number(struct text_object *obj,
                                                 unsigned int p_max_size) {
   (void)obj;
 
-  if (!out_to_wayland.get(*state)) {
-    strncpy(p, NOT_IN_WAYLAND, p_max_size);
+  if (!conky::output_enabled(conky::output_t::WAYLAND)) {
+    snprintf(p, p_max_size, "%s", NOT_IN_WAYLAND);
     return;
   }
   snprintf(p, p_max_size, "%d", -1);
@@ -89,8 +64,8 @@ __attribute__((weak)) void print_desktop(struct text_object *obj, char *p,
                                          unsigned int p_max_size) {
   (void)obj;
 
-  if (!out_to_wayland.get(*state)) {
-    strncpy(p, NOT_IN_WAYLAND, p_max_size);
+  if (!conky::output_enabled(conky::output_t::WAYLAND)) {
+    snprintf(p, p_max_size, "%s", NOT_IN_WAYLAND);
     return;
   }
   snprintf(p, p_max_size, "%d", -1);
@@ -101,8 +76,8 @@ __attribute__((weak)) void print_desktop_number(struct text_object *obj,
                                                 unsigned int p_max_size) {
   (void)obj;
 
-  if (!out_to_wayland.get(*state)) {
-    strncpy(p, NOT_IN_WAYLAND, p_max_size);
+  if (!conky::output_enabled(conky::output_t::WAYLAND)) {
+    snprintf(p, p_max_size, "%s", NOT_IN_WAYLAND);
     return;
   }
   snprintf(p, p_max_size, "%d", -1);
@@ -112,10 +87,10 @@ __attribute__((weak)) void print_desktop_name(struct text_object *obj, char *p,
                                               unsigned int p_max_size) {
   (void)obj;
 
-  if (!out_to_wayland.get(*state)) {
-    strncpy(p, NOT_IN_WAYLAND, p_max_size);
+  if (!conky::output_enabled(conky::output_t::WAYLAND)) {
+    snprintf(p, p_max_size, "%s", NOT_IN_WAYLAND);
   } else {
-    strncpy(p, "NYI", p_max_size);
+    snprintf(p, p_max_size, "%s", "NYI");
   }
 }
 #endif

@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -37,11 +37,15 @@
 #include <semaphore.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
+#include <optional>
 #include <vector>
 
 #include "config.h"
@@ -152,28 +156,42 @@ double get_realtime() {
   return tv.tv_sec + (tv.tv_nsec * 1e-9);
 }
 
+namespace {
+struct expanded_file_path {
+  std::filesystem::path canonical;
+  std::filesystem::path expanded;
+};
+
 #if defined(_POSIX_C_SOURCE) && !defined(__OpenBSD__) && !defined(__HAIKU__)
-std::filesystem::path to_real_path(const std::string &source) {
+expanded_file_path expand_file_path(const std::string &source,
+                                    bool allow_commands) {
   wordexp_t p;
-  char **w;
-  int i;
   std::string checked = std::string(source);
   std::string::size_type n = 0;
   while ((n = checked.find(" ", n)) != std::string::npos) {
     checked.replace(n, 1, "\\ ");
     n += 2;
   }
-  const char *csource = source.c_str();
-  if (wordexp(checked.c_str(), &p, 0) != 0) { return std::string(); }
-  w = p.we_wordv;
-  const char *resolved_path = strdup(w[0]);
+  if (wordexp(checked.c_str(), &p, allow_commands ? 0 : WRDE_NOCMD) != 0) {
+    return {};
+  }
+  std::filesystem::path path = p.we_wordc ? p.we_wordv[0] : "";
   wordfree(&p);
-  return std::filesystem::weakly_canonical(resolved_path);
+  if (path.empty()) { return {}; }
+  std::error_code error;
+  auto canonical = std::filesystem::weakly_canonical(path, error);
+  if (error) {
+    // permission issues or a path that is too long
+    LOG_WARNING("can't canonicalize path '{}': {}", source, error.message());
+    canonical = path;
+  }
+  return {std::move(canonical), std::move(path)};
 }
 #else
 // TODO: Use this implementation once it's finished.
 // `wordexp` calls shell which is inconsistent across different environments.
-std::filesystem::path to_real_path(const std::string &source) {
+expanded_file_path expand_file_path(const std::string &source,
+                                    bool /*allow_commands*/) {
   /*
   Wordexp (via default shell) does:
   - [x] tilde substitution `~`
@@ -194,17 +212,46 @@ std::filesystem::path to_real_path(const std::string &source) {
   - canonicalization added
   */
   try {
-    std::string input = tilde_expand(source);
-    std::string expanded = variable_substitute(input);
-    std::filesystem::path absolute = std::filesystem::absolute(expanded);
-    return std::filesystem::weakly_canonical(absolute);
+    std::filesystem::path path = variable_substitute(tilde_expand(source));
+    auto canonical =
+        std::filesystem::weakly_canonical(std::filesystem::absolute(path));
+    return {std::move(canonical), std::move(path)};
   } catch (const std::filesystem::filesystem_error &e) {
     // file not found or permission issues
     LOG_WARNING("can't canonicalize path '{}': {}", source, e.what());
-    return source;
+    return {source, {}};
   }
 }
 #endif
+}  // namespace
+
+std::filesystem::path to_real_path(const std::string &source,
+                                   bool allow_commands) {
+  return expand_file_path(source, allow_commands).canonical;
+}
+
+config_resource_path resolve_config_resource(const std::string &source,
+                                             bool allow_commands) {
+  auto [canonical, expanded] = expand_file_path(source, allow_commands);
+  if (expanded.is_absolute()) { expanded.clear(); }
+  return {std::move(canonical), std::move(expanded)};
+}
+
+std::filesystem::path config_resource_path::fallback_if_missing() const {
+  if (relative.empty() || !current_config.has_parent_path() ||
+      current_config == "/dev/stdin") {
+    return {};
+  }
+  // Do not replace an existing file that the loader could not read or parse.
+  std::error_code error;
+  if (std::filesystem::symlink_status(primary, error).type() !=
+          std::filesystem::file_type::not_found ||
+      error == std::errc::not_a_directory) {
+    return {};
+  }
+  return std::filesystem::weakly_canonical(
+      current_config.parent_path() / relative, error);
+}
 
 int open_fifo(const char *file, int *reported) {
   int fd = 0;
@@ -286,7 +333,7 @@ std::optional<std::filesystem::path> user_home() {
 }
 
 std::string tilde_expand(const std::string &unexpanded) {
-  if (unexpanded.compare(0, 1, "~") != 0) { return unexpanded; }
+  if (!unexpanded.starts_with('~')) { return unexpanded; }
   if (unexpanded.length() == 1) {
     auto home = user_home();
     if (home->empty()) {
@@ -431,6 +478,33 @@ conky::simple_config_setting<std::string> bar_unfill("console_bar_unfill", ".",
 conky::simple_config_setting<std::string> github_token("github_token", "",
                                                        false);
 
+std::size_t scan_cpu_index(const char *str) {
+  if (str == nullptr || *str == '\0') { return 1; }
+  const char *end = str + std::strlen(str);
+
+  while (str != end && std::isspace(static_cast<unsigned char>(*str))) {
+    ++str;
+  }
+  if (str == end) { return 1; }
+
+  std::size_t result;
+  auto [ptr, error_const] = std::from_chars(str, end, result);
+  while (ptr != end && std::isspace(static_cast<unsigned char>(*ptr))) {
+    ++ptr;
+  }
+
+  bool valid = error_const == std::errc{} &&
+               ptr == end &&  // consume entire string
+               result >= 1 && result <= info.cpu_count;
+
+  if (!valid) {
+    LOG_WARNING("invalid CPU number '{}', falling back to CPU 1", str);
+    return 1;
+  }
+
+  return result;
+}
+
 void update_stuff() {
   /* clear speeds, addresses and up status in case device was removed and
    *  doesn't get updated */
@@ -500,7 +574,46 @@ void print_loadavg(struct text_object *obj, char *p, unsigned int p_max_size) {
 
 void scan_no_update(struct text_object *obj, const char *arg) {
   obj->data.s = static_cast<char *>(malloc(text_buffer_size.get(*state)));
-  evaluate(arg, obj->data.s, text_buffer_size.get(*state));
+  {
+    temporary_specials guard;
+    evaluate(arg, obj->data.s, text_buffer_size.get(*state));
+  }
+
+  /* Specials evaluated at scan time cannot work: their special nodes are
+   * reused/overwritten by the first generate_text() pass, while the cached
+   * SPECIAL_CHAR markers keep desyncing the specials list. Strip them. */
+  char *src = obj->data.s;
+  char *dst = obj->data.s;
+  bool stripped = false;
+  while (*src != 0) {
+    if (*src == SPECIAL_CHAR) {
+      stripped = true;
+    } else {
+      *dst++ = *src;
+    }
+    src++;
+  }
+  *dst = 0;
+  if (stripped) {
+    // eval/execp can scan this every update. Keep one warning per
+    // configuration, including nested evaluations, and allow it again after a
+    // config reload.
+    static char warning_key;
+    lua::stack_sentry restore_stack(*state);
+    state->checkstack(2);
+    state->pushlightuserdata(&warning_key);
+    state->rawget(lua::REGISTRYINDEX);
+    if (!state->toboolean(-1)) {
+      state->pop();
+      state->pushlightuserdata(&warning_key);
+      state->pushboolean(true);
+      state->rawset(lua::REGISTRYINDEX);
+      LOG_WARNING(
+          "$no_update does not support special objects (e.g. ${color}); "
+          "they are ignored");
+    }
+  }
+
   obj->data.s =
       static_cast<char *>(realloc(obj->data.s, strlen(obj->data.s) + 1));
 }
@@ -555,7 +668,6 @@ double cpu_barval(struct text_object *obj) {
                    p_max_size);                                      \
   }
 
-PRINT_HR_GENERATOR(mem)
 PRINT_HR_GENERATOR(memwithbuffers)
 PRINT_HR_GENERATOR(memeasyfree)
 PRINT_HR_GENERATOR(legacymem)
@@ -572,26 +684,58 @@ PRINT_HR_GENERATOR(swap)
 PRINT_HR_GENERATOR(swapfree)
 PRINT_HR_GENERATOR(swapmax)
 
-uint8_t mem_percentage(struct text_object *obj) {
-  (void)obj;
+static unsigned long long memory_value(const struct text_object *obj) {
+  switch (obj == nullptr ? memory_metric::used
+                         : static_cast<memory_metric>(obj->data.i)) {
+    case memory_metric::buffered:
+      return info.memwithbuffers;
+    case memory_metric::easyfree:
+      return info.memeasyfree;
+    case memory_metric::legacy:
+      return info.legacymem;
+    case memory_metric::free:
+      return info.memfree;
+    case memory_metric::dirty:
+      return info.memdirty;
+    case memory_metric::available:
+      return info.memavail;
+    case memory_metric::used:
+      return info.mem;
+  }
+  return info.mem;
+}
 
-  return (info.memmax != 0u
-              ? round_to_positive_int(info.mem * 100 / info.memmax)
-              : 0);
+void print_mem(struct text_object *obj, char *p, unsigned int p_max_size) {
+  human_readable(apply_base_multiplier("", memory_value(obj)), p, p_max_size);
+}
+
+void print_mem_si(struct text_object *obj, char *p, unsigned int p_max_size) {
+  human_readable(apply_base_multiplier("si", memory_value(obj)), p, p_max_size);
+}
+
+uint8_t mem_percentage(struct text_object *obj) {
+  const auto mem = memory_value(obj);
+  if (info.memmax == 0) { return 0; }
+  if (mem >= info.memmax) { return 100; }
+  // Keep truncating fractional percentages, without multiplying a potentially
+  // very large counter in integer arithmetic.
+  return static_cast<uint8_t>(static_cast<long double>(mem) * 100 /
+                              info.memmax);
+}
+
+static double memory_fraction(unsigned long long mem) {
+  return info.memmax != 0u
+             ? static_cast<double>(std::min(mem, info.memmax)) / info.memmax
+             : 0;
 }
 
 double mem_barval(struct text_object *obj) {
-  (void)obj;
-
-  return info.memmax != 0u ? (static_cast<double>(info.mem) / info.memmax) : 0;
+  return memory_fraction(memory_value(obj));
 }
 
 double mem_with_buffers_barval(struct text_object *obj) {
   (void)obj;
-
-  return info.memmax != 0u
-             ? (static_cast<double>(info.memwithbuffers) / info.memmax)
-             : 0;
+  return memory_fraction(info.memwithbuffers);
 }
 
 uint8_t swap_percentage(struct text_object *obj) {
@@ -769,20 +913,16 @@ void free_acpitemp(struct text_object *obj) { close(obj->data.i); }
 #endif /* !__OpenBSD__ */
 
 void print_freq(struct text_object *obj, char *p, unsigned int p_max_size) {
-  static int ok = 1;
-  if (ok != 0) { ok = get_freq(p, p_max_size, "%.0f", 1, obj->data.i); }
+  get_freq(p, p_max_size, "%.0f", 1, obj->data.i);
 }
 
 void print_freq_g(struct text_object *obj, char *p, unsigned int p_max_size) {
-  static int ok = 1;
-  if (ok != 0) {
 #ifndef __OpenBSD__
-    ok = get_freq(p, p_max_size, "%'.2f", 1000, obj->data.i);
+  get_freq(p, p_max_size, "%'.2f", 1000, obj->data.i);
 #else
-    /* OpenBSD has no such flag (SUSv2) */
-    ok = get_freq(p, p_max_size, "%.2f", 1000, obj->data.i);
+  /* OpenBSD has no such flag (SUSv2) */
+  get_freq(p, p_max_size, "%.2f", 1000, obj->data.i);
 #endif /* __OpenBSD */
-  }
 }
 
 #ifndef __OpenBSD__
@@ -893,7 +1033,7 @@ static size_t read_github_data_cb(char *data, size_t size, size_t nmemb,
   static size_t x = 0;
   static unsigned int skip = 0U;
 
-  for (; *ptr; ptr++, z++) {
+  for (; z < sz && *ptr; ptr++, z++) {
     if (z + 4 < sz) { /* Verifying up to *(ptr+4) */
       if ('u' == *ptr && 'n' == *(ptr + 1) && 'r' == *(ptr + 2) &&
           'e' == *(ptr + 3)) { /* "unread" */
@@ -934,6 +1074,7 @@ void print_github(struct text_object *obj, char *p, unsigned int p_max_size) {
   (void)obj;
   static char cached_result[256] = {""};
   static unsigned int last_update = 1U;
+  char result[sizeof(cached_result)] = "";
   CURL *curl = nullptr;
   CURLcode res;
   struct curl_slist *headers = nullptr;
@@ -971,11 +1112,11 @@ void print_github(struct text_object *obj, char *p, unsigned int p_max_size) {
   curl_easy_setopt(curl, CURLOPT_USE_SSL, (long)CURLUSESSL_ALL);
   curl_easy_setopt(curl, CURLOPT_TIMEOUT, 20L);
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, read_github_data_cb);
-  curl_easy_setopt(curl, CURLOPT_WRITEDATA, p);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, result);
 
   res = curl_easy_perform(curl);
   if (CURLE_OK != res) { goto error; }
-  snprintf(cached_result, 255, "%s", p);
+  snprintf(cached_result, sizeof(cached_result), "%s", result);
   last_update = 60U;
 
 error:
@@ -983,27 +1124,20 @@ error:
   if (nullptr != curl) { curl_easy_cleanup(curl); }
   curl_global_cleanup();
 
-  if (!isdigit(static_cast<unsigned char>(*p))) { last_update = 1U; }
+  snprintf(p, p_max_size, "%s", result);
+  if (!isdigit(static_cast<unsigned char>(*result))) { last_update = 1U; }
 }
-
-void print_stock(struct text_object *obj, char *p, unsigned int p_max_size) {
-  if (!obj->data.s) {
-    p[0] = 0;
-    return;
-  }
-  ccurl_process_info(p, p_max_size, obj->data.s, 1);
-}
-
-void free_stock(struct text_object *obj) { free(obj->data.s); }
 #endif /* BUILD_CURL */
 
 void print_to_bytes(struct text_object *obj, char *p, unsigned int p_max_size) {
   std::vector<char> buf(max_user_text.get(*state));
   long double bytes;
-  char unit[16];  // 16 because we can also have long names (like mega-bytes)
+  // 15 characters because we can also have long names (like mega-bytes), plus
+  // one to recognize names that are too long
+  char unit[17];
 
   generate_text_internal(&(buf[0]), max_user_text.get(*state), *obj->sub);
-  if (sscanf(&(buf[0]), "%Lf%s", &bytes, unit) == 2 && strlen(unit) < 16) {
+  if (sscanf(&(buf[0]), "%Lf%16s", &bytes, unit) == 2 && strlen(unit) < 16) {
     if (strncasecmp("b", unit, 1) == 0) {
       snprintf(&(buf[0]), max_user_text.get(*state), "%Lf", bytes);
     } else if (strncasecmp("k", unit, 1) == 0) {

@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -27,6 +27,7 @@
  *
  */
 
+#include "common.h"
 #include "config.h"
 
 /* local headers */
@@ -62,6 +63,7 @@
 #include "output/gui.h"
 #endif /* BUILD_GUI */
 #include "data/fs.h"
+#include "output/output-setting.hh"
 #ifdef BUILD_IBM
 #include "data/hardware/ibm.h"
 #include "data/hardware/smapi.h"
@@ -75,7 +77,6 @@
 #include "data/network/net_stat.h"
 #include "logging.h"
 #include "lua/llua.h"
-#include "output/nc.h"
 
 #ifdef BUILD_NVIDIA
 #include "data/hardware/nvidia_XNVCtrl.h"
@@ -85,6 +86,7 @@
 #endif /* BUILD_NVIDIA_NVML */
 
 #include <inttypes.h>
+#include <string_view>
 #include "content/scroll.h"
 #include "content/specials.h"
 #include "content/temphelper.h"
@@ -172,204 +174,6 @@ static struct text_object *create_plain_text(const char *s) {
   return obj;
 }
 
-#ifdef BUILD_CURL
-void stock_parse_arg(struct text_object *obj, const char *arg) {
-  char stock[8];
-  char data[16];
-
-  obj->data.s = nullptr;
-  if (sscanf(arg, "%7s %15s", stock, data) != 2) {
-    LOG_ERROR("wrong number of arguments for $stock (got '{}')",
-              arg ? arg : "(null)");
-    return;
-  }
-  if (!strcasecmp("ask", data)) {
-    strncpy(data, "a", 3);
-  } else if (!strcasecmp("adv", data)) {
-    strncpy(data, "a2", 3);
-  } else if (!strcasecmp("asksize", data)) {
-    strncpy(data, "a5", 3);
-  } else if (!strcasecmp("bid", data)) {
-    strncpy(data, "b", 3);
-  } else if (!strcasecmp("askrt", data)) {
-    strncpy(data, "b2", 3);
-  } else if (!strcasecmp("bidrt", data)) {
-    strncpy(data, "b3", 3);
-  } else if (!strcasecmp("bookvalue", data)) {
-    strncpy(data, "b4", 3);
-  } else if (!strcasecmp("bidsize", data)) {
-    strncpy(data, "b6", 3);
-  } else if (!strcasecmp("change", data)) {
-    strncpy(data, "c1", 3);
-  } else if (!strcasecmp("commission", data)) {
-    strncpy(data, "c3", 3);
-  } else if (!strcasecmp("changert", data)) {
-    strncpy(data, "c6", 3);
-  } else if (!strcasecmp("ahcrt", data)) {
-    strncpy(data, "c8", 3);
-  } else if (!strcasecmp("ds", data)) {
-    strncpy(data, "d", 3);
-  } else if (!strcasecmp("ltd", data)) {
-    strncpy(data, "d1", 3);
-  } else if (!strcasecmp("tradedate", data)) {
-    strncpy(data, "d2", 3);
-  } else if (!strcasecmp("es", data)) {
-    strncpy(data, "e", 3);
-  } else if (!strcasecmp("ei", data)) {
-    strncpy(data, "e1", 3);
-  } else if (!strcasecmp("epsecy", data)) {
-    strncpy(data, "e7", 3);
-  } else if (!strcasecmp("epseny", data)) {
-    strncpy(data, "e8", 3);
-  } else if (!strcasecmp("epsenq", data)) {
-    strncpy(data, "e9", 3);
-  } else if (!strcasecmp("floatshares", data)) {
-    strncpy(data, "f6", 3);
-  } else if (!strcasecmp("dayslow", data)) {
-    strncpy(data, "g", 3);
-  } else if (!strcasecmp("dayshigh", data)) {
-    strncpy(data, "h", 3);
-  } else if (!strcasecmp("52weeklow", data)) {
-    strncpy(data, "j", 3);
-  } else if (!strcasecmp("52weekhigh", data)) {
-    strncpy(data, "k", 3);
-  } else if (!strcasecmp("hgp", data)) {
-    strncpy(data, "g1", 3);
-  } else if (!strcasecmp("ag", data)) {
-    strncpy(data, "g3", 3);
-  } else if (!strcasecmp("hg", data)) {
-    strncpy(data, "g4", 3);
-  } else if (!strcasecmp("hgprt", data)) {
-    strncpy(data, "g5", 3);
-  } else if (!strcasecmp("hgrt", data)) {
-    strncpy(data, "g6", 3);
-  } else if (!strcasecmp("moreinfo", data)) {
-    strncpy(data, "i", 3);
-  } else if (!strcasecmp("obrt", data)) {
-    strncpy(data, "i5", 3);
-  } else if (!strcasecmp("mc", data)) {
-    strncpy(data, "j1", 3);
-  } else if (!strcasecmp("mcrt", data)) {
-    strncpy(data, "j3", 3);
-  } else if (!strcasecmp("ebitda", data)) {
-    strncpy(data, "j4", 3);
-  } else if (!strcasecmp("c52wlow", data)) {
-    strncpy(data, "j5", 3);
-  } else if (!strcasecmp("pc52wlow", data)) {
-    strncpy(data, "j6", 3);
-  } else if (!strcasecmp("cprt", data)) {
-    strncpy(data, "k2", 3);
-  } else if (!strcasecmp("lts", data)) {
-    strncpy(data, "k3", 3);
-  } else if (!strcasecmp("c52whigh", data)) {
-    strncpy(data, "k4", 3);
-  } else if (!strcasecmp("pc52whigh", data)) {
-    strncpy(data, "k5", 3);
-  } else if (!strcasecmp("ltp", data)) {
-    strncpy(data, "l1", 3);
-  } else if (!strcasecmp("hl", data)) {
-    strncpy(data, "l2", 3);
-  } else if (!strcasecmp("ll", data)) {
-    strncpy(data, "l3", 3);
-  } else if (!strcasecmp("dr", data)) {
-    strncpy(data, "m", 3);
-  } else if (!strcasecmp("drrt", data)) {
-    strncpy(data, "m2", 3);
-  } else if (!strcasecmp("50ma", data)) {
-    strncpy(data, "m3", 3);
-  } else if (!strcasecmp("200ma", data)) {
-    strncpy(data, "m4", 3);
-  } else if (!strcasecmp("c200ma", data)) {
-    strncpy(data, "m5", 3);
-  } else if (!strcasecmp("pc200ma", data)) {
-    strncpy(data, "m6", 3);
-  } else if (!strcasecmp("c50ma", data)) {
-    strncpy(data, "m7", 3);
-  } else if (!strcasecmp("pc50ma", data)) {
-    strncpy(data, "m8", 3);
-  } else if (!strcasecmp("name", data)) {
-    strncpy(data, "n", 3);
-  } else if (!strcasecmp("notes", data)) {
-    strncpy(data, "n4", 3);
-  } else if (!strcasecmp("open", data)) {
-    strncpy(data, "o", 3);
-  } else if (!strcasecmp("pc", data)) {
-    strncpy(data, "p", 3);
-  } else if (!strcasecmp("pricepaid", data)) {
-    strncpy(data, "p1", 3);
-  } else if (!strcasecmp("cip", data)) {
-    strncpy(data, "p2", 3);
-  } else if (!strcasecmp("ps", data)) {
-    strncpy(data, "p5", 3);
-  } else if (!strcasecmp("pb", data)) {
-    strncpy(data, "p6", 3);
-  } else if (!strcasecmp("edv", data)) {
-    strncpy(data, "q", 3);
-  } else if (!strcasecmp("per", data)) {
-    strncpy(data, "r", 3);
-  } else if (!strcasecmp("dpd", data)) {
-    strncpy(data, "r1", 3);
-  } else if (!strcasecmp("perrt", data)) {
-    strncpy(data, "r2", 3);
-  } else if (!strcasecmp("pegr", data)) {
-    strncpy(data, "r5", 3);
-  } else if (!strcasecmp("pepsecy", data)) {
-    strncpy(data, "r6", 3);
-  } else if (!strcasecmp("pepseny", data)) {
-    strncpy(data, "r7", 3);
-  } else if (!strcasecmp("symbol", data)) {
-    strncpy(data, "s", 3);
-  } else if (!strcasecmp("sharesowned", data)) {
-    strncpy(data, "s1", 3);
-  } else if (!strcasecmp("shortratio", data)) {
-    strncpy(data, "s7", 3);
-  } else if (!strcasecmp("ltt", data)) {
-    strncpy(data, "t1", 3);
-  } else if (!strcasecmp("tradelinks", data)) {
-    strncpy(data, "t6", 3);
-  } else if (!strcasecmp("tt", data)) {
-    strncpy(data, "t7", 3);
-  } else if (!strcasecmp("1ytp", data)) {
-    strncpy(data, "t8", 3);
-  } else if (!strcasecmp("volume", data)) {
-    strncpy(data, "v", 3);
-  } else if (!strcasecmp("hv", data)) {
-    strncpy(data, "v1", 3);
-  } else if (!strcasecmp("hvrt", data)) {
-    strncpy(data, "v7", 3);
-  } else if (!strcasecmp("52weekrange", data)) {
-    strncpy(data, "w", 3);
-  } else if (!strcasecmp("dvc", data)) {
-    strncpy(data, "w1", 3);
-  } else if (!strcasecmp("dvcrt", data)) {
-    strncpy(data, "w4", 3);
-  } else if (!strcasecmp("se", data)) {
-    strncpy(data, "x", 3);
-  } else if (!strcasecmp("dy", data)) {
-    strncpy(data, "y", 3);
-  } else {
-    LOG_ERROR(
-        "\"{}\" is not supported by $stock. supported: 1ytp, 200ma, 50ma, "
-        "52weeklow, 52weekhigh, 52weekrange, adv, ag, ahcrt, ask, askrt, "
-        "asksize, bid, bidrt, bidsize, bookvalue, c200ma, c50ma, c52whigh, "
-        "c52wlow, change, changert, cip, commission, cprt, dayshigh, dayslow, "
-        "dpd, dr, drrt, ds, dvc, dvcrt, dy, ebitda, edv, ei, epsecy, epsenq, "
-        "epseny, es, floatshares, hg, hgp, hgprt, hl, hv, hvrt, ll, ltd, ltp, "
-        "lts, ltt, mc, mcrt, moreinfo, name, notes, obrt, open, pb, pc, "
-        "pc200ma, pc50ma, pc52whigh, pc52wlow, pegr, pepsecy, pepseny, per, "
-        "perrt, pricepaid, ps, se, sharesowned, shortratio, symbol, tradedate, "
-        "tradelinks, tt, volume",
-        data);
-    return;
-  }
-#define MAX_FINYAH_URL_LENGTH 75
-  obj->data.s = static_cast<char *>(malloc(MAX_FINYAH_URL_LENGTH));
-  snprintf(obj->data.s, MAX_FINYAH_URL_LENGTH,
-           "http://download.finance.yahoo.com/d/quotes.csv?s=%s&f=%s", stock,
-           data);
-}
-#endif /* BUILD_CURL */
-
 legacy_cb_handle *create_cb_handle(int (*fn)()) {
   if (fn != nullptr) {
     return new legacy_cb_handle(conky::register_cb<legacy_cb>(1, fn));
@@ -377,33 +181,119 @@ legacy_cb_handle *create_cb_handle(int (*fn)()) {
   { return nullptr; }
 }
 
-/* construct_text_object() creates a new text_object */
-struct text_object *construct_text_object(char *s, const char *arg, long line,
-                                          void **ifblock_opaque,
-                                          void *free_at_crash) {
-  // struct text_object *obj = new_text_object();
-  struct text_object *obj = new_text_object_internal();
+// Parse only a leading selector, leaving the object's normal options alone.
+static std::string_view take_memory_arg(const char *&arg) {
+  const std::string_view input(arg ? arg : "");
+  const auto end = input.find_first_of(" \t\r\n");
+  const auto next = input.find_first_not_of(" \t\r\n", end);
+  arg = next == std::string_view::npos ? nullptr : arg + next;
+  return input.substr(0, end);
+}
+
+static const char *scan_memory_metric(struct text_object *obj, const char *&arg,
+                                      const char *name,
+                                      bool accepts_other_args = true) {
+  obj->data.i = static_cast<int>(memory_metric::used);
+  auto rest = arg;
+  const auto option = take_memory_arg(rest);
+  if (option != "-b" && option != "--metric") {
+    if (!accepts_other_args && !option.empty()) {
+      LOG_WARNING("{}: unexpected argument '{}'; using 'used'", name, arg);
+    }
+    return "mem";
+  }
+
+  const auto metric = option == "-b" ? "buffered" : take_memory_arg(rest);
+  arg = rest;
+
+  // Preserve the graph history keys used by the existing memory objects.
+  static constexpr struct {
+    std::string_view name;
+    memory_metric metric;
+    const char *key;
+  } metrics[] = {
+      {"used", memory_metric::used, "mem"},
+      {"buffered", memory_metric::buffered, "memwithbuffers"},
+      {"easyfree", memory_metric::easyfree, "mem:easyfree"},
+      {"free", memory_metric::free, "mem:free"},
+#ifdef __linux__
+      {"legacy", memory_metric::legacy, "mem:legacy"},
+      {"dirty", memory_metric::dirty, "mem:dirty"},
+      {"available", memory_metric::available, "mem:available"},
+#endif
+  };
+
+  for (const auto &entry : metrics) {
+    if (metric != entry.name) { continue; }
+    if (!accepts_other_args && arg != nullptr) {
+      LOG_WARNING("{}: unexpected argument '{}'; using 'used'", name, arg);
+      return "mem";
+    }
+    obj->data.i = static_cast<int>(entry.metric);
+    return entry.key;
+  }
+
+  if (metric.empty()) {
+    LOG_WARNING("{}: --metric requires a name; using 'used'", name);
+  } else {
+    LOG_WARNING("{}: unknown or unsupported memory metric '{}'; using 'used'",
+                name, metric);
+  }
+  return "mem";
+}
+
+namespace {
+struct text_validation {
+  lua::state &config;
+  unsigned int depth;
+  std::vector<bool> if_has_else;
+};
+
+int scan_text(text_object *root, lua::state &config, const char *source,
+              text_validation *validation);
+
+void validate_nested_text(const text_validation &parent, const char *source) {
+  if (parent.depth == 64) { USER_ERR("text variables are nested too deeply"); }
+  text_validation nested{parent.config, parent.depth + 1, {}};
+  scan_text(nullptr, nested.config, source, &nested);
+}
+
+// The validation pass enters this same dispatch. It checks the declaration
+// of each object, then returns before any object or callback is constructed.
+text_object *dispatch_text_object(char *s, const char *arg, long line,
+                                  void **ifblock_opaque, void *free_at_crash,
+                                  text_validation *validation) {
+  auto *obj = validation ? nullptr : new_text_object_internal();
   std::unique_ptr<text_object, decltype(&free)> obj_guard(obj, free);
+  if (obj) { obj->line = line; }
 
-  obj->line = line;
-
-/* helper defines for internal use only */
-#define __OBJ_HEAD(a, n) \
-  if (!strcmp(s, #a)) {  \
-    obj->cb_handle = create_cb_handle(n);
-#define __OBJ_IF obj_be_ifblock_if(ifblock_opaque, obj)
+#define __OBJ_HEAD(a) if (!strcmp(s, #a)) {
+#define __OBJ_BUILD(n)                \
+  if (validation) { return nullptr; } \
+  obj->cb_handle = create_cb_handle(n);
+#define __OBJ_IF                              \
+  if (validation) {                           \
+    validation->if_has_else.push_back(false); \
+  } else {                                    \
+    obj_be_ifblock_if(ifblock_opaque, obj);   \
+  }
 #define __OBJ_ARG(...) \
   if (!arg) { COMMAND_ARG_ERR(s, __VA_ARGS__); }
+#define __OBJ_TEXT_ARG \
+  if (validation) { validate_nested_text(*validation, arg); }
 
-/* defines to be used below */
-#define OBJ(a, n) __OBJ_HEAD(a, n) {
-#define OBJ_ARG(a, n, ...) __OBJ_HEAD(a, n) __OBJ_ARG(__VA_ARGS__) {
-#define OBJ_IF(a, n)         \
-  __OBJ_HEAD(a, n) __OBJ_IF; \
-  {
-#define OBJ_IF_ARG(a, n, ...)                       \
-  __OBJ_HEAD(a, n) __OBJ_ARG(__VA_ARGS__) __OBJ_IF; \
-  {
+#define OBJ(a, n) __OBJ_HEAD(a) __OBJ_BUILD(n) {
+#define OBJ_ARG(a, n, ...) __OBJ_HEAD(a) __OBJ_ARG(__VA_ARGS__) __OBJ_BUILD(n) {
+#define OBJ_TEXT_ARG(a, n, ...) \
+  __OBJ_HEAD(a) __OBJ_ARG(__VA_ARGS__) __OBJ_TEXT_ARG __OBJ_BUILD(n) {
+#define OBJ_IF(a, n) __OBJ_HEAD(a) __OBJ_IF __OBJ_BUILD(n) {
+#define OBJ_IF_ARG(a, n, ...) \
+  __OBJ_HEAD(a) __OBJ_ARG(__VA_ARGS__) __OBJ_IF __OBJ_BUILD(n) {
+#define OBJ_IF_TEXT_ARG(a, n, ...) \
+  __OBJ_HEAD(a) __OBJ_ARG(__VA_ARGS__) __OBJ_TEXT_ARG __OBJ_IF __OBJ_BUILD(n) {
+#define OBJ_SYNTAX(a, n, ...)                    \
+  __OBJ_HEAD(a) if (validation) { __VA_ARGS__; } \
+  __OBJ_BUILD(n) {
 #define END \
   }         \
   }         \
@@ -411,6 +301,10 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
 
 #ifdef BUILD_GUI
   if (s[0] == '#') {
+    if (validation) {
+      parse_color(s);
+      return nullptr;
+    }
     obj->data.l = parse_color(s).to_argb32();
     obj->callbacks.print = &new_fg;
   } else
@@ -439,41 +333,14 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
   END
 #endif /* !__OpenBSD__ */
       OBJ(freq, nullptr) get_cpu_count();
-  if ((arg == nullptr) || strlen(arg) >= 3 ||
-      strtol(&arg[0], nullptr, 10) == 0 ||
-      static_cast<unsigned int>(strtol(&arg[0], nullptr, 10)) >
-          info.cpu_count) {
-    obj->data.i = 1;
-    LOG_WARNING("invalid CPU number '{}', falling back to CPU 1",
-                arg ? arg : "(null)");
-  } else {
-    obj->data.i = strtol(&arg[0], nullptr, 10);
-  }
+  obj->data.i = scan_cpu_index(arg);
   obj->callbacks.print = &print_freq;
   END OBJ(freq_g, nullptr) get_cpu_count();
-  if ((arg == nullptr) || strlen(arg) >= 3 ||
-      strtol(&arg[0], nullptr, 10) == 0 ||
-      static_cast<unsigned int>(strtol(&arg[0], nullptr, 10)) >
-          info.cpu_count) {
-    obj->data.i = 1;
-    LOG_WARNING("invalid CPU number '{}', falling back to CPU 1",
-                arg ? arg : "(null)");
-  } else {
-    obj->data.i = strtol(&arg[0], nullptr, 10);
-  }
+  obj->data.i = scan_cpu_index(arg);
   obj->callbacks.print = &print_freq_g;
 #if defined(__linux__)
   END OBJ(cpugovernor, nullptr) get_cpu_count();
-  if ((arg == nullptr) || strlen(arg) >= 3 ||
-      strtol(&arg[0], nullptr, 10) == 0 ||
-      static_cast<unsigned int>(strtol(&arg[0], nullptr, 10)) >
-          info.cpu_count) {
-    obj->data.i = 1;
-    LOG_WARNING("invalid CPU number '{}', falling back to CPU 1",
-                arg ? arg : "(null)");
-  } else {
-    obj->data.i = strtol(&arg[0], nullptr, 10);
-  }
+  obj->data.i = scan_cpu_index(arg);
   obj->callbacks.print = &print_cpugovernor;
 #endif /* __linux__ */
   END OBJ_ARG(read_tcp, nullptr,
@@ -493,24 +360,10 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
   obj->callbacks.free = &free_tcp_ping;
 #if defined(__linux__)
   END OBJ(voltage_mv, 0) get_cpu_count();
-  if (!arg || strlen(arg) >= 3 || strtol(&arg[0], nullptr, 10) == 0 ||
-      (unsigned int)strtol(&arg[0], nullptr, 10) > info.cpu_count) {
-    obj->data.i = 1;
-    LOG_WARNING("invalid CPU number '{}', falling back to CPU 1",
-                arg ? arg : "(null)");
-  } else {
-    obj->data.i = strtol(&arg[0], nullptr, 10);
-  }
+  obj->data.i = scan_cpu_index(arg);
   obj->callbacks.print = &print_voltage_mv;
   END OBJ(voltage_v, 0) get_cpu_count();
-  if (!arg || strlen(arg) >= 3 || strtol(&arg[0], nullptr, 10) == 0 ||
-      (unsigned int)strtol(&arg[0], nullptr, 10) > info.cpu_count) {
-    obj->data.i = 1;
-    LOG_WARNING("invalid CPU number '{}', falling back to CPU 1",
-                arg ? arg : "(null)");
-  } else {
-    obj->data.i = strtol(&arg[0], nullptr, 10);
-  }
+  obj->data.i = scan_cpu_index(arg);
   obj->callbacks.print = &print_voltage_v;
 
 #endif /* __linux__ */
@@ -755,14 +608,13 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
   END OBJ(diskiograph_write, &update_diskio) parse_diskiograph_arg(obj, arg);
   obj->callbacks.graphval = &diskiographval_write;
 #endif /* BUILD_GUI */
-  END OBJ(color, nullptr) if (false
-#ifdef BUILD_GUI
-                              || out_to_gui(*state)
-#endif /* BUILD_GUI */
-#ifdef BUILD_NCURSES
-                              || out_to_ncurses.get(*state)
-#endif /* BUILD_NCURSES */
-  ) {
+  END OBJ_SYNTAX(
+      color, nullptr,
+      if (arg) {
+        parse_color(arg);
+      }) if (conky::output_enabled({conky::output_t::X11,
+                                    conky::output_t::WAYLAND,
+                                    conky::output_t::NCURSES})) {
     Colour c = arg != nullptr ? parse_color(arg) : default_color.get(*state);
     obj->data.l = c.to_argb32();
     set_current_text_color(c);
@@ -856,9 +708,17 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
       parse_net_stat_graph_arg(obj, arg, free_at_crash);
   obj->callbacks.graphval = &downspeedgraphval;
 #endif /* BUILD_GUI */
-  END OBJ(else, nullptr) obj_be_ifblock_else(ifblock_opaque, obj);
+  END OBJ_SYNTAX(
+      else, nullptr, auto &blocks = validation->if_has_else;
+      if (blocks.empty() || blocks.back()) {
+        COMMAND_ARG_ERR(s, "$else has no matching $if");
+      } blocks.back() = true) obj_be_ifblock_else(ifblock_opaque, obj);
   obj->callbacks.iftest = &gen_false_iftest;
-  END OBJ(endif, nullptr) obj_be_ifblock_endif(ifblock_opaque, obj);
+  END OBJ_SYNTAX(
+      endif, nullptr, auto &blocks = validation->if_has_else;
+      if (blocks.empty()) {
+        COMMAND_ARG_ERR(s, "$endif has no matching $if");
+      } blocks.pop_back()) obj_be_ifblock_endif(ifblock_opaque, obj);
   obj->callbacks.print = &gen_print_nothing;
   END OBJ(eval, nullptr) obj->data.s = STRNDUP_ARG;
   obj->callbacks.print = &print_evaluate;
@@ -872,7 +732,7 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
   END OBJ_ARG(mysql, 0, "mysql needs a query") obj->data.s = strdup(arg);
   obj->callbacks.print = &print_mysql;
 #endif /* BUILD_MYSQL */
-  END OBJ_ARG(no_update, nullptr, "no_update needs arguments")
+  END OBJ_TEXT_ARG(no_update, nullptr, "no_update needs arguments")
       scan_no_update(obj, arg);
   obj->callbacks.print = &print_no_update;
   obj->callbacks.free = &free_no_update;
@@ -950,13 +810,14 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
   obj->callbacks.print = &print_exec;
   obj->callbacks.free = &free_exec;
   END OBJ_ARG(execbar, nullptr,
-              "execbar needs arguments: [height],[width] <command>")
+              "execbar needs arguments: [-x] [height],[width] <command>")
       scan_exec_arg(obj, arg, exec_flag::bar);
   register_exec(obj);
   obj->callbacks.barval = &execbarval;
   obj->callbacks.free = &free_exec;
-  END OBJ_ARG(execibar, nullptr,
-              "execibar needs arguments: <interval> [height],[width] <command>")
+  END OBJ_ARG(
+      execibar, nullptr,
+      "execibar needs arguments: <interval> [-x] [height],[width] <command>")
       scan_exec_arg(obj, arg, exec_flag::interval | exec_flag::bar);
   register_exec(obj);
   obj->callbacks.barval = &execbarval;
@@ -1073,6 +934,18 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
       /* XXX: maybe fiddle them apart later, as print_top() does
        * nothing else than just that, using an ugly switch(). */
       if (strncmp(s, "top", 3) == EQUAL) {
+    if (validation) {
+      if (strcmp(s, "top") != 0 && strcmp(s, "top_mem") != 0 &&
+          strcmp(s, "top_time") != 0
+#ifdef BUILD_IOSTATS
+          && strcmp(s, "top_io") != 0
+#endif
+      ) {
+        COMMAND_ARG_ERR(s, "unknown text variable '{}'", s);
+      }
+      if (!arg) { COMMAND_ARG_ERR(s, "{} needs arguments", s); }
+      return nullptr;
+    }
     if (parse_top_args(s, arg, obj) != 0) {
       obj->cb_handle = create_cb_handle(update_top);
     } else {
@@ -1087,9 +960,8 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
       OBJ(addrs, &update_net_stats) parse_net_stat_arg(obj, arg, free_at_crash);
   obj->callbacks.print = &print_addrs;
 #ifdef BUILD_IPV6
-  END OBJ(v6addrs, &update_net_stats)
-      parse_net_stat_arg(obj, arg, free_at_crash);
-  obj->callbacks.print = &print_v6addrs;
+  END OBJ(v6addrs, &update_net_stats) obj->callbacks.print = &print_v6addrs;
+  parse_net_stat_arg(obj, arg, free_at_crash);
 #endif /* BUILD_IPV6 */
   END
 #endif /* __linux__ */
@@ -1109,11 +981,11 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
   obj->callbacks.free = &gen_free_opaque;
   END OBJ(loadavg, &update_load_average) scan_loadavg_arg(obj, arg);
   obj->callbacks.print = &print_loadavg;
-  END OBJ_IF_ARG(if_empty, nullptr, "if_empty needs an argument") obj->sub =
-      static_cast<text_object *>(malloc(sizeof(struct text_object)));
+  END OBJ_IF_TEXT_ARG(if_empty, nullptr, "if_empty needs an argument")
+      obj->sub = static_cast<text_object *>(malloc(sizeof(struct text_object)));
   extract_variable_text_internal(obj->sub, arg);
   obj->callbacks.iftest = &if_empty_iftest;
-  END OBJ_IF_ARG(if_match, nullptr, "if_match needs arguments") obj->sub =
+  END OBJ_IF_TEXT_ARG(if_match, nullptr, "if_match needs arguments") obj->sub =
       static_cast<text_object *>(malloc(sizeof(struct text_object)));
   extract_variable_text_internal(obj->sub, arg);
   obj->callbacks.iftest = &check_if_match;
@@ -1195,9 +1067,9 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
   END OBJ(mboxscan, nullptr) parse_mboxscan_arg(obj, arg);
   obj->callbacks.print = &print_mboxscan;
   obj->callbacks.free = &free_mboxscan;
-  END OBJ(mem, &update_meminfo) obj->data.s = STRNDUP_ARG;
-  obj->callbacks.print = &print_mem;
-  obj->callbacks.free = &gen_free_opaque;
+  END OBJ(mem, &update_meminfo) scan_memory_metric(obj, arg, "mem");
+  obj->callbacks.print =
+      arg && strcmp(arg, "si") == 0 ? &print_mem_si : &print_mem;
   END OBJ(legacymem, &update_meminfo) obj->data.s = STRNDUP_ARG;
   obj->callbacks.print = &print_legacymem;
   obj->callbacks.free = &gen_free_opaque;
@@ -1213,7 +1085,9 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
   END OBJ(memmax, &update_meminfo) obj->data.s = STRNDUP_ARG;
   obj->callbacks.print = &print_memmax;
   obj->callbacks.free = &gen_free_opaque;
-  END OBJ(memperc, &update_meminfo) obj->callbacks.percentage = &mem_percentage;
+  END OBJ(memperc, &update_meminfo)
+      scan_memory_metric(obj, arg, "memperc", false);
+  obj->callbacks.percentage = &mem_percentage;
 #ifdef __linux__
   END OBJ(memdirty, &update_meminfo) obj->data.s = STRNDUP_ARG;
   obj->callbacks.print = &print_memdirty;
@@ -1246,18 +1120,24 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
   obj->callbacks.free = &gen_free_opaque;
 #endif /* __FreeBSD__ */
 #ifdef BUILD_GUI
-  END OBJ(memgauge, &update_meminfo) scan_gauge(obj, arg, 1);
+  END OBJ(memgauge, &update_meminfo) scan_memory_metric(obj, arg, "memgauge");
+  scan_gauge(obj, arg, 1);
   obj->callbacks.gaugeval = &mem_barval;
 #endif /* BUILD_GUI */
-  END OBJ(membar, &update_meminfo) scan_bar(obj, arg, 1);
+  END OBJ(membar, &update_meminfo) scan_memory_metric(obj, arg, "membar");
+  scan_bar(obj, arg, 1);
   obj->callbacks.barval = &mem_barval;
   END OBJ(memwithbuffersbar, &update_meminfo) scan_bar(obj, arg, 1);
   obj->callbacks.barval = &mem_with_buffers_barval;
 #ifdef BUILD_GUI
-  END OBJ(memgraph, &update_meminfo) scan_graph(obj, arg, 1, FALSE, "mem");
+  END OBJ(memgraph, &update_meminfo) {
+    auto *key = scan_memory_metric(obj, arg, "memgraph");
+    // A non-null argument makes scan_graph initialize the history key.
+    scan_graph(obj, arg ? arg : "", 1, FALSE, key);
+  }
   obj->callbacks.graphval = &mem_barval;
   END OBJ(memwithbuffersgraph, &update_meminfo)
-      scan_graph(obj, arg, 1, FALSE, "memwithbuffers");
+      scan_graph(obj, arg ? arg : "", 1, FALSE, "memwithbuffers");
   obj->callbacks.graphval = &mem_with_buffers_barval;
 #endif /* BUILD_GUI*/
 #ifdef HAVE_SOUNDCARD_H
@@ -1283,7 +1163,7 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
   END OBJ(desktop_number, nullptr) obj->callbacks.print = &print_desktop_number;
   END OBJ(desktop_name, nullptr) obj->callbacks.print = &print_desktop_name;
 #endif /* BUILD_GUI */
-  END OBJ_ARG(format_time, nullptr, "format_time needs a pid as argument")
+  END OBJ_TEXT_ARG(format_time, nullptr, "format_time needs a pid as argument")
       obj->sub = static_cast<text_object *>(malloc(sizeof(struct text_object)));
   extract_variable_text_internal(obj->sub, arg);
   obj->callbacks.print = &print_format_time;
@@ -1892,19 +1772,14 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
       &print_entropy_poolsize;
   END OBJ(entropy_bar, &update_entropy) scan_bar(obj, arg, 1);
   obj->callbacks.barval = &entropy_barval;
-  END OBJ_ARG(blink, nullptr, "blink needs a argument") obj->sub =
+  END OBJ_TEXT_ARG(blink, nullptr, "blink needs an argument") obj->sub =
       static_cast<text_object *>(malloc(sizeof(struct text_object)));
   extract_variable_text_internal(obj->sub, arg);
   obj->callbacks.print = &print_blink;
-  END OBJ_ARG(to_bytes, nullptr, "to_bytes needs a argument") obj->sub =
+  END OBJ_TEXT_ARG(to_bytes, nullptr, "to_bytes needs an argument") obj->sub =
       static_cast<text_object *>(malloc(sizeof(struct text_object)));
   extract_variable_text_internal(obj->sub, arg);
   obj->callbacks.print = &print_to_bytes;
-#ifdef BUILD_CURL
-  END OBJ_ARG(stock, 0, "stock needs arguments") stock_parse_arg(obj, arg);
-  obj->callbacks.print = &print_stock;
-  obj->callbacks.free = &free_stock;
-#endif /* BUILD_CURL */
   END OBJ(scroll, nullptr)
 #ifdef BUILD_GUI
   /* allocate a follower to reset any color changes */
@@ -2070,6 +1945,9 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
   END OBJ(pa_sink_volume, 0) obj->callbacks.percentage = &puau_vol;
   obj->callbacks.free = &free_pulseaudio;
   init_pulseaudio(obj);
+  END OBJ(pa_source_volume, 0) obj->callbacks.print = &print_puau_source_volume;
+  obj->callbacks.free = &free_pulseaudio;
+  init_pulseaudio(obj);
   END OBJ(pa_sink_volumebar, 0) scan_bar(obj, arg, 1);
   init_pulseaudio(obj);
   obj->callbacks.barval = &puau_volumebarval;
@@ -2095,6 +1973,7 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
   init_intel_backlight(obj);
 #endif /* BUILD_INTEL_BACKLIGHT */
   END {
+    if (validation) { COMMAND_ARG_ERR(s, "unknown text variable '{}'", s); }
     auto *buf = static_cast<char *>(malloc(text_buffer_size.get(*state)));
 
     LOG_WARNING("unknown variable '${}'", s);
@@ -2106,6 +1985,11 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
 #undef OBJ_IF
 #undef OBJ_ARG
 #undef OBJ_IF_ARG
+#undef OBJ_TEXT_ARG
+#undef OBJ_IF_TEXT_ARG
+#undef OBJ_SYNTAX
+#undef __OBJ_TEXT_ARG
+#undef __OBJ_BUILD
 #undef __OBJ_HEAD
 #undef __OBJ_IF
 #undef __OBJ_ARG
@@ -2113,6 +1997,14 @@ struct text_object *construct_text_object(char *s, const char *arg, long line,
 
   obj_guard.release();
   return obj;
+}
+}  // namespace
+
+struct text_object *construct_text_object(char *s, const char *arg, long line,
+                                          void **ifblock_opaque,
+                                          void *free_at_crash) {
+  return dispatch_text_object(s, arg, line, ifblock_opaque, free_at_crash,
+                              nullptr);
 }
 
 /*
@@ -2146,25 +2038,27 @@ size_t remove_comments(char *string) {
   return folded;
 }
 
-int extract_variable_text_internal(struct text_object *retval,
-                                   const char *const_p) {
+namespace {
+int scan_text(text_object *retval, lua::state &config, const char *const_p,
+              text_validation *validation) {
   auto _scope = LOG_SCOPE("parse_variables");
-  struct text_object *obj;
   char *p, *s, *orig_p;
   long line;
+  auto append_plain = [retval](const char *text) {
+    if (retval) {
+      if (auto *obj = create_plain_text(text)) { append_object(retval, obj); }
+    }
+  };
   void *ifblock_opaque = nullptr;
-  char *tmp_p;
-  char *arg = nullptr;
-  size_t len = 0;
-
-  p = strndup(const_p, max_user_text.get(*state) - 1);
-  while (text_contains_templates(p) != 0) {
-    char *tmp;
-    tmp = find_and_replace_templates(p);
-    free(p);
-    p = tmp;
+  auto buffer_limit = text_buffer_size.get(config) - 1;
+  std::string token;
+  std::unique_ptr<char, decltype(&free)> input(
+      strndup(const_p, max_user_text.get(config) - 1), free);
+  for (int pass = 0; text_contains_templates(input.get()); ++pass) {
+    if (pass == 64) { USER_ERR("template expansion is nested too deeply"); }
+    input.reset(find_and_replace_templates(input.get(), config, validation));
   }
-  s = orig_p = p;
+  s = orig_p = p = input.get();
 
   if (static_cast<int>(strcmp(p, const_p) != 0) != 0) {
     LOG_TRACE("replaced all templates in text: input is\n'{}'\noutput is\n'{}'",
@@ -2173,7 +2067,7 @@ int extract_variable_text_internal(struct text_object *retval,
     LOG_TRACE("no templates to replace");
   }
 
-  memset(retval, 0, sizeof(struct text_object));
+  if (retval) { memset(retval, 0, sizeof(struct text_object)); }
 
   line = global_text_lines;
 
@@ -2181,18 +2075,15 @@ int extract_variable_text_internal(struct text_object *retval,
     if (*p == '\n') { line++; }
     if (*p == '$') {
       *p = '\0';
-      obj = create_plain_text(s);
-      if (obj != nullptr) { append_object(retval, obj); }
+      append_plain(s);
       *p = '$';
       p++;
       s = p;
 
+      const bool braced = *p == '{';
       if (*p != '$') {
-        auto *buf = static_cast<char *>(malloc(text_buffer_size.get(*state)));
-        const char *var;
-
         /* variable is either $foo or ${foo} */
-        if (*p == '{') {
+        if (braced) {
           unsigned int brl = 1, brr = 0;
 
           p++;
@@ -2202,7 +2093,11 @@ int extract_variable_text_internal(struct text_object *retval,
             if (*p == '}') { brr++; }
             p++;
           }
-          p--;
+          if (brl == brr) {
+            --p;
+          } else if (validation) {
+            USER_ERR("unclosed text variable on line {}", line + 1);
+          }
         } else {
           s = p;
           if (*p == '#') { p++; }
@@ -2212,46 +2107,47 @@ int extract_variable_text_internal(struct text_object *retval,
           }
         }
 
-        /* copy variable to buffer */
-        len = (p - s > static_cast<int>(text_buffer_size.get(*state)) - 1)
-                  ? static_cast<int>(text_buffer_size.get(*state)) - 1
-                  : (p - s);
-        strncpy(buf, s, len);
-        buf[len] = '\0';
+        token.assign(s, std::min<size_t>(p - s, buffer_limit));
+        char *buf = token.data();
 
-        if (*p == '}') { p++; }
+        if (braced && *p == '}') { p++; }
         s = p;
 
-        /* search for variable in environment */
-
-        var = getenv(buf);
-        if (var != nullptr) {
-          obj = create_plain_text(var);
-          if (obj != nullptr) { append_object(retval, obj); }
-          free(buf);
+        if (const char *var = getenv(buf)) {
+          append_plain(var);
+          continue;
+        }
+        if (token.empty()) {
+          if (braced && validation) {
+            USER_ERR("empty text variable on line {}", line + 1);
+          }
+          append_plain("$");
           continue;
         }
 
         /* if variable wasn't found in environment, use some special */
 
-        arg = nullptr;
+        const char *arg = nullptr;
 
         /* split arg */
-        if (strchr(buf, ' ') != nullptr) {
-          arg = strchr(buf, ' ');
-          *arg = '\0';
-          arg++;
-          while (isspace(static_cast<unsigned char>(*arg)) != 0) { arg++; }
-          if (*arg == 0) { arg = nullptr; }
+        if (char *separator = strchr(buf, ' ')) {
+          *separator++ = '\0';
+          while (isspace(static_cast<unsigned char>(*separator))) {
+            ++separator;
+          }
+          if (*separator) { arg = separator; }
         }
 
         /* lowercase variable name */
-        tmp_p = buf;
-        while (*tmp_p != 0) {
-          *tmp_p = tolower(static_cast<unsigned char>(*tmp_p));
-          tmp_p++;
+        for (char *name = buf; *name; ++name) {
+          *name = tolower(static_cast<unsigned char>(*name));
         }
 
+        if (validation) {
+          dispatch_text_object(buf, arg, line, nullptr, nullptr, validation);
+          continue;
+        }
+        text_object *obj;
         try {
           obj = construct_text_object(buf, arg, line, &ifblock_opaque, orig_p);
         } catch (std::exception &e) {
@@ -2271,12 +2167,10 @@ int extract_variable_text_internal(struct text_object *retval,
           free(fallback);
         }
         if (obj != nullptr) { append_object(retval, obj); }
-        free(buf);
         continue;
       }
-      obj = create_plain_text("$");
       s = p + 1;
-      if (obj != nullptr) { append_object(retval, obj); }
+      append_plain("$");
 
     } else if (*p == '\\' && *(p + 1) == '#') {
       strfold(p, 1);
@@ -2289,15 +2183,25 @@ int extract_variable_text_internal(struct text_object *retval,
     }
     p++;
   }
-  obj = create_plain_text(s);
-  if (obj != nullptr) { append_object(retval, obj); }
+  append_plain(s);
 
+  if (validation && !validation->if_has_else.empty()) {
+    USER_ERR("one or more $endifs are missing");
+  }
   if (ifblock_stack_empty(&ifblock_opaque) == 0) {
     LOG_WARNING("one or more $endif's are missing");
   }
-
-  free(orig_p);
   return 0;
+}
+}  // namespace
+
+int extract_variable_text_internal(text_object *root, const char *text) {
+  return scan_text(root, *state, text, nullptr);
+}
+
+void validate_config_text(lua::state &config, const char *text) {
+  text_validation validation{config, 0, {}};
+  scan_text(nullptr, config, text, &validation);
 }
 
 void extract_object_args_to_sub(struct text_object *obj, const char *args) {

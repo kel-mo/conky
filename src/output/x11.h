@@ -2,9 +2,9 @@
  *
  * Conky, a system monitor, based on torsmo
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *  (see AUTHORS)
  * All rights reserved.
  *
@@ -31,7 +31,10 @@
 #error x11.h included when BUILD_X11 is disabled
 #endif
 
+extern "C" {
+#include <X11/X.h>
 #include <X11/Xatom.h>
+#include <X11/Xutil.h>
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wvariadic-macros"
 #include <X11/Xlib.h>
@@ -46,16 +49,19 @@
 #ifdef BUILD_XDAMAGE
 #include <X11/extensions/Xdamage.h>
 #endif
+#ifdef BUILD_XFIXES
+#include <X11/extensions/Xfixes.h>
+#endif
+}
 
+#include <array>
 #include <cstdint>
 #include <functional>
+#include <optional>
+#include <string>
 #include <vector>
 
-// TODO: remove lua requirement from x11_init_window
-#include "../lua/llua.h"
-
 #include "../geometry.h"
-#include "gui.h"
 #include "x11-event.h"
 
 #define ATOM(a) XInternAtom(display, #a, False)
@@ -67,9 +73,19 @@ extern int screen;
 
 constexpr int argb8888_color_depth = 32;
 
+#ifndef BUILD_XFIXES
+using XserverRegion = XID;
+#endif
 #ifndef BUILD_XDAMAGE
 using Damage = XID;
-using XserverRegion = XID;
+#endif
+#ifndef BUILD_XFT
+using XftDraw = void;
+#endif
+#ifdef BUILD_XDBE
+using back_buffer_t = XdbeBackBuffer;
+#else
+using back_buffer_t = Pixmap;
 #endif
 
 struct conky_x11_window {
@@ -77,6 +93,8 @@ struct conky_x11_window {
   Window root;
   /// XID of Conky window
   Window window;
+  /// Whether Conky created this window (never true for the desktop/root).
+  bool owned = false;
   /// XID of DE desktop window (or root if none)
   Window desktop;
   Drawable drawable;
@@ -120,19 +138,23 @@ struct conky_x11_window {
   /// is unioned into `damage_region`.
   XserverRegion damage_scratch = 0;
 
+  back_buffer_t back_buffer;
 #ifdef BUILD_XDBE
-  XdbeBackBuffer back_buffer;
-#else  /*BUILD_XDBE*/
-  Pixmap back_buffer;
-#endif /*BUILD_XDBE*/
-#ifdef BUILD_XFT
+  // Absent for inherited backgrounds; those must be cleared by the server.
+  std::optional<unsigned long> solid_background_pixel;
+#endif
   XftDraw *xftdraw;
-#endif /*BUILD_XFT*/
+
   /// XInput2 extension opcode; 0 if unavailable.
   std::int32_t xi_opcode;
 
   /// @brief Window geometry in screen coordinate space
   conky::rect<int> geometry;
+
+  /// Single pending move/resize; geometry holds its size until it is resolved.
+  std::optional<unsigned long> pending_configure_request;
+  bool pending_configure_changes_size = true;
+  conky::vec2i pending_configure_position;
 
   bool cursor_over_window = false;
 };
@@ -141,18 +163,35 @@ extern struct conky_x11_window window;
 
 void update_x11_resource_db(bool first_run = false);
 void update_x11_workarea();
-void init_x11();
+#ifdef HAVE_XRANDR
+bool x11_handle_topology_event(XEvent &event);
+conky::vec2i x11_keep_on_screen(const conky::rect<int> &geometry);
+#endif
+bool init_x11();
 void destroy_window(void);
 void create_gc(void);
 void set_transparent_background(conky_x11_window *win);
 void get_x11_desktop_info(Display *current_display, Atom atom);
+// Update the current name from a bounded, NUL-separated desktop-name list.
+void get_x11_desktop_current_name(const std::string &names);
 /// @brief Sets reserved area atoms for the conky window to avoid other windows
 /// covering it.
 ///
 /// Prints out a warning if user is using one of sessions that are known not to
 /// work.
 void set_struts();
-void x11_init_window(lua::state &l, bool own);
+#ifdef OWN_WINDOW
+// Monitor-local rectangle for _GNOME_WM_STRUT_AREA, including the edge gap.
+// Returns no area when the panel is not contained by this monitor.
+std::optional<std::array<long, 4>> x11_monitor_strut_area(
+    const conky::rect<int> &panel, const conky::rect<int> &monitor);
+void clear_struts();
+#endif
+void x11_init_window(lua::state &l);
+/// Allocates the double-buffer back buffer (XDBE, or pixmap fallback); call
+/// once the X window exists. Returns false when double buffering is
+/// unavailable.
+bool x11_set_up_double_buffer(lua::state &l);
 void deinit_x11();
 
 /// @brief Forwards argument event to the top-most window at event positon that
@@ -225,10 +264,20 @@ std::vector<Window> query_x11_windows_at_pos(
         [](XWindowAttributes &a) { return true; },
     bool eager = false);
 
-#ifdef BUILD_XDBE
-void xdbe_swap_buffers(void);
+void swap_x11_buffers();
+
+/* Alpha of images drawn through imlib2, for own_window_input_from_alpha.
+ * imlib2 renders only RGB onto the window, so the frame's alpha channel does
+ * not know about ${image} pixels. cimlib_render() reports the alpha of its
+ * buffer here instead; the input shape update merges it with the alpha read
+ * back from the frame. Both are no-ops unless the feature is enabled. */
+#if defined(BUILD_XSHAPE) && defined(OWN_WINDOW)
+void x11_image_alpha_reset();
+void x11_image_alpha_add(int dst_x, int dst_y, int w, int h, int stride,
+                         const uint32_t *argb);
 #else
-void xpmdb_swap_buffers(void);
-#endif /* BUILD_XDBE */
+inline void x11_image_alpha_reset() {}
+inline void x11_image_alpha_add(int, int, int, int, int, const uint32_t *) {}
+#endif
 
 #endif /* CONKY_X11_H */

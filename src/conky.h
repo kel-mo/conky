@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -38,6 +38,7 @@
 #include <arpa/inet.h>
 #include <config.h>      /* defines */
 #include <sys/utsname.h> /* struct uname_s */
+#include <atomic>
 #include <csignal>
 #include <filesystem>
 #include <memory>
@@ -45,6 +46,7 @@
 #include "common.h" /* at least for struct dns_data */
 #include "content/colours.hh"
 #include "lua/luamm.hh"
+#include "system-details.hh"
 
 #if defined(HAS_MCHECK_H)
 #include <mcheck.h>
@@ -146,9 +148,6 @@ struct conftree {
   struct conftree *back;
 };
 
-void load_config_file();
-
-char *get_global_text(void);
 extern long global_text_lines;
 
 #define MAX_TEMPLATES 10
@@ -157,52 +156,6 @@ char **get_templates(void);
 /* get_battery_stuff() item selector
  * needed by conky.c, linux.c and freebsd.c */
 enum { BATTERY_STATUS, BATTERY_TIME };
-
-namespace conky::info {
-
-// Don't guard enum values with #ifdef *_BUILD features; it will only make code
-// harder to maintain - size_t won't change in size.
-
-enum class display_session : std::size_t { unknown, x11, wayland };
-enum class window_manager : std::size_t {
-  unknown,
-
-  // X11
-  awesome,
-  bspwm,
-  compiz,
-  dde,  // Deepin
-  dwm,
-  enlightenment,
-  fluxbox,
-  herbstluftwm,
-  i3,
-  kwin,
-  marco,
-  metacity,
-  mutter,
-  openbox,
-  qtile,
-  xfwm,
-  windowmaker,
-
-  // Wayland (only)
-  hyprland,
-  river,
-  sway,
-  wayfire,
-
-  // Remember to update get_system_details when adding new ones!
-};
-
-struct system {
-  display_session session;
-
-  window_manager wm;
-  const char *wm_name;
-};
-
-}  // namespace conky::info
 
 struct information {
   unsigned int mask;
@@ -288,7 +241,7 @@ class music_player_interval_setting
   typedef conky::simple_config_setting<double> Base;
 
  protected:
-  virtual void lua_setter(lua::state &l, bool init);
+  void lua_setter(lua::state &l, bool init) override;
 
  public:
   music_player_interval_setting() : Base("music_player_interval", 0, true) {}
@@ -445,18 +398,26 @@ extern conky::simple_config_setting<bool> out_to_stdout;
 
 void setup_inotify();
 void initialisation(int argc, char **argv);
+void check_config(int argc, char **argv, bool syntax_only);
 void set_current_config();
+void prepare_display_doctor_config();
+int parse_integer_option(const char *value, const char *description);
 void main_loop();
 
 extern volatile sig_atomic_t g_sigterm_pending, g_sighup_pending,
     g_sigusr2_pending;
 
+extern std::atomic<bool> g_is_reloading;
+
 extern int first_pass;
 extern int argc_copy;
 extern char **argv_copy;
 
+constexpr int option_doctor = 0x100;
+constexpr int option_list_devices = 0x102;
 extern const char *getopt_string;
 extern const struct option longopts[];
+inline constexpr int check_config_option = 0x101;
 
 extern conky::simple_config_setting<bool> out_to_stdout;
 extern conky::simple_config_setting<bool> out_to_stderr;

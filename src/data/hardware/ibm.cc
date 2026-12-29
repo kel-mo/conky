@@ -6,11 +6,11 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
  * Copyright (c) 2007 Toni Spets
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -169,7 +169,7 @@ void get_ibm_acpi_volume(struct text_object *obj, char *p,
   FILE *fp;
   char volume[128];
   unsigned int vol = -1;
-  char mute[3] = "";
+  char mute[8] = "";
 
   (void)obj;
 
@@ -188,7 +188,7 @@ void get_ibm_acpi_volume(struct text_object *obj, char *p,
         vol = read_vol;
         continue;
       }
-      if (sscanf(line, "mute: %s", mute)) { break; }
+      if (sscanf(line, "mute: %7s", mute)) { break; }
     }
   } else {
     SYSTEM_ERR(
@@ -257,7 +257,7 @@ commands:       on, off
 void get_ibm_acpi_thinklight(struct text_object *obj, char *p,
                              unsigned int p_max_size) {
   FILE *fp;
-  char thinklight[8];
+  char thinklight[8] = "";
   char filename[128];
 
   (void)obj;
@@ -272,7 +272,7 @@ void get_ibm_acpi_thinklight(struct text_object *obj, char *p,
       char line[256];
 
       if (fgets(line, 255, fp) == nullptr) { break; }
-      if (sscanf(line, "status: %s", thinklight)) { break; }
+      if (sscanf(line, "status: %7s", thinklight)) { break; }
     }
   } else {
     SYSTEM_ERR(

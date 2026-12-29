@@ -2,7 +2,7 @@
  *
  * Conky, a system monitor, based on torsmo
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (C) 2018-2021 François Revol et al.
  *
@@ -25,12 +25,8 @@
 
 #include "config.h"
 
-#include <limits>
 #include <memory>
-#include <string>
-#include <type_traits>
 
-#include "../lua/luamm.hh"
 #include "display-output.hh"
 
 namespace conky {
@@ -44,8 +40,6 @@ class display_output_x11 : public display_output_base {
 
   virtual ~display_output_x11() {}
 
-  // check if available and enabled in settings
-  virtual bool detect();
   // connect to DISPLAY and other stuff
   virtual bool initialize();
   virtual bool shutdown();
@@ -84,11 +78,11 @@ class display_output_x11 : public display_output_base {
   virtual void load_fonts(bool);
 
   virtual std::weak_ptr<conky::draw_surface> drawing_surface();
+  virtual void draw_images();
 
-#ifdef BUILD_LUA_CAIRO_XLIB
-  /// (Re)create the cairo xlib surface for the current drawable/geometry.
+  /// (Re)create the cairo xlib surface for the current drawable/geometry if
+  /// `BUILD_LUA_CAIRO_XLIB` is enabled, no-op otherwise.
   void update_surface();
-#endif /* BUILD_LUA_CAIRO_XLIB */
 
   // X11-specific
  private:
@@ -96,6 +90,10 @@ class display_output_x11 : public display_output_base {
   std::shared_ptr<conky::draw_surface> current_surface;
 #endif /* BUILD_LUA_CAIRO_XLIB */
 };
+
+bool x11_prepare_reload(lua::state &config);
+void x11_cancel_reload();
+bool x11_reuse_drawable();
 
 }  // namespace conky
 

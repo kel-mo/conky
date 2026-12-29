@@ -6,9 +6,9 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -161,7 +161,7 @@ void mpd_cb::work() {
                                mpd_port.get(*state), 10);
     }
 
-    if (static_cast<unsigned int>(!mpd_password.get(*state).empty()) != 0u) {
+    if (conn->error == 0 && !mpd_password.get(*state).empty()) {
       mpd_sendPasswordCommand(conn, mpd_password.get(*state).c_str());
       mpd_finishCommand(conn);
     }

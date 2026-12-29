@@ -6,6 +6,7 @@ import {
 } from '../utils/doc-utils'
 import type { Documentation } from '../utils/doc-utils'
 import Docs from '../components/Docs'
+import DocHeading from '../components/DocHeading'
 
 export interface ConfigSettingsProps {
   config_settings: Documentation
@@ -18,13 +19,11 @@ export default function ConfigSettings(props: ConfigSettingsProps) {
         title="Conky – Config settings"
         description="Conky configuration settings"
       />
-      <main className="w-full pt-4">
-        <div>
-          <h1 className="text-2xl px-2 lg:px-4" data-cy="page-heading">
-            Configuration settings
-          </h1>
+      <main className="site-shell">
+        <div className="reading-shell">
+          <DocHeading title="Configuration settings" section="Reference" />
+          <Docs docs={props.config_settings} braces={false} assign={true} />
         </div>
-        <Docs docs={props.config_settings} braces={false} assign={true} />
       </main>
     </Layout>
   )

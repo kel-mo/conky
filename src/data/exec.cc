@@ -6,10 +6,10 @@
  *
  * All code written since the fork of torsmo is licensed under the GPL
  *
- * Please see COPYING for details
+ * Please see LICENSE.md and LICENSE.BSD for details
  *
  * Copyright (c) 2004, Hannu Saransaari and Lauri Hakkarainen
- * Copyright (c) 2005-2024 Brenden Matthews, Philip Kovacs, et. al.
+ * Copyright (c) 2005-2027 Brenden Matthews, Philip Kovacs, et. al.
  *	(see AUTHORS)
  * All rights reserved.
  *
@@ -51,34 +51,15 @@ struct exec_data {
   exec_data() = default;
 };
 
-static const int cmd_len = 256;
-static char cmd[cmd_len];
-
-static char *remove_excess_quotes(const char *);
-static char *remove_excess_quotes(const char *command) {
-  char *cmd_ptr = cmd;
-  const char *command_ptr = command;
-  int skip = 0;
-
-  if ((cmd_len - 1) < (strlen(command) - 1)) {
-    snprintf(cmd, cmd_len - 1, "%s", command);
-    return cmd;
-  }
-
-  if (*command_ptr == '"' || *command_ptr == '\'') {
-    skip = 1;
-    command_ptr++;
-  }
-
-  for (; *command_ptr; command_ptr++) {
-    if ('\0' == *(command_ptr + 1) && 1 == skip &&
-        (*command_ptr == '"' || *command_ptr == '\'')) {
-      continue;
+static std::string remove_excess_quotes(const char *command) {
+  std::string result(command);
+  if (!result.empty() && (result.front() == '"' || result.front() == '\'')) {
+    result.erase(0, 1);
+    if (!result.empty() && (result.back() == '"' || result.back() == '\'')) {
+      result.pop_back();
     }
-    *cmd_ptr++ = *command_ptr;
   }
-  *cmd_ptr = '\0';
-  return cmd;
+  return result;
 }
 
 // our own implementation of popen, the difference : the value of 'childpid'
@@ -86,6 +67,9 @@ static char *remove_excess_quotes(const char *command) {
 // to kill it when it hangs while reading or writing to it. We have to kill it
 // because pclose will wait until the process dies by itself
 static FILE *pid_popen(const char *command, const char *mode, pid_t *child) {
+  // Prepare owned storage before fork: command length is not limited to 256
+  // bytes, and the child of this multithreaded process must not allocate it.
+  const std::string shell_command = remove_excess_quotes(command);
   int ends[2];
   int parentend, childend;
 
@@ -137,8 +121,7 @@ static FILE *pid_popen(const char *command, const char *mode, pid_t *child) {
       if (devnull != STDERR_FILENO) { close(devnull); }
     }
 
-    execl("/bin/sh", "sh", "-c", remove_excess_quotes(command),
-          (char *)nullptr);
+    execl("/bin/sh", "sh", "-c", shell_command.c_str(), (char *)nullptr);
     _exit(EXIT_FAILURE);  // child should die here, (normally execl will take
                           // care of this but it can fail)
   }
@@ -174,7 +157,7 @@ void exec_cb::work() {
     buf.append(b, length);
   }
 
-  if (*buf.rbegin() == '\n') { buf.resize(buf.size() - 1); }
+  if (!buf.empty() && buf.back() == '\n') { buf.pop_back(); }
 
   std::lock_guard<std::mutex> l(result_mutex);
   result = buf;
@@ -184,22 +167,16 @@ void exec_cb::work() {
 // string has to end with \0 and it's length should fit in a int
 #define BACKSPACE 8
 static void remove_deleted_chars(char *string, unsigned int p_max_size) {
-  int i = 0;
-  while (string[i] != 0) {
-    if (string[i] == BACKSPACE) {
-      if (i != 0) {
-        strncpy(&(string[i - 1]), &(string[i + 1]),
-                strnlen(string, p_max_size) - i + 1);
-        i--;
-      } else {
-        strncpy(&(string[i]), &(string[i + 1]),
-                strnlen(string, p_max_size) -
-                    i);  // necessary for ^H's at the start of a string
-      }
-    } else {
-      i++;
+  const size_t length = strnlen(string, p_max_size);
+  size_t kept = 0;
+  for (size_t i = 0; i < length; i++) {
+    if (string[i] != BACKSPACE) {
+      string[kept++] = string[i];
+    } else if (kept > 0) {
+      kept--;
     }
   }
+  if (kept < length) { string[kept] = '\0'; }
 }
 
 /**
@@ -306,7 +283,16 @@ void scan_exec_arg(struct text_object *obj, const char *arg, exec_flag flags) {
 
   /* parse any special options for the graphical exec types */
   if (flags & exec_flag::bar) {
-    cmd = scan_bar(obj, cmd, 100);
+    // Only consume a leading option: shell command arguments remain untouched.
+    bool reverse = false;
+    const char *option = cmd != nullptr ? cmd + strspn(cmd, " \t\n\r\f\v") : "";
+    if (strncmp(option, "-x", 2) == 0 &&
+        (option[2] == '\0' || strchr(" \t\n\r\f\v", option[2]))) {
+      reverse = true;
+      cmd = option + 2;
+      cmd += strspn(cmd, " \t\n\r\f\v");
+    }
+    cmd = scan_bar(obj, cmd, 100, reverse);
 #ifdef BUILD_GUI
   } else if (flags & exec_flag::gauge) {
     cmd = scan_gauge(obj, cmd, 100);
