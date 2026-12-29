@@ -1,7 +1,11 @@
-conky (1.27.3+dfsg-1) unstable; urgency=medium
+conky (1.27.3+dfsg-1) UNRELEASED; urgency=medium
 
+  [ Vincent Cheng ]
   * New upstream release.
     - Wayland: don't wait forever for a buffer when quitting (Closes: #1159455)
+
+  [ Kel Modderman ]
+  * Build for kel-mo/apt until this version is in sid.
 
  -- Vincent Cheng <vcheng@debian.org>  Mon, 28 Dec 2026 19:05:25 -0800
 
